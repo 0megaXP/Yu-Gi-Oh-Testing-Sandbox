@@ -237,8 +237,12 @@ internal fun DuelBoardScreen(
     val canSee: (Int) -> Boolean = { p -> reveal || p == d.human }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-    val wide = maxWidth >= 1000.dp && maxHeight >= 560.dp
+    // Board on the left, log and panels on the right whenever the window is landscape and wide
+    // enough for both (a computer window that isn't maximised, a tablet, a phone turned sideways);
+    // otherwise everything in one column under the board.
+    val wide = maxWidth >= 720.dp && maxWidth > maxHeight && maxHeight >= 380.dp
     val bigWindow = maxWidth >= 1400.dp
+    val sideWidth = if (bigWindow) 460.dp else (maxWidth * 0.36f).coerceIn(300.dp, 400.dp)
     Column(Modifier.fillMaxSize()) {
         Header(title ?: if (s == null) "Duel" else "Turn ${s.turn} · ${s.phase}", onBack = { vm.back() }) {
             if (actions != null) actions()
@@ -275,15 +279,15 @@ internal fun DuelBoardScreen(
             Row(Modifier.weight(1f).fillMaxWidth()) {
                 BoxWithConstraints(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
                     // 5 mat rows (slot / 0.73 each) + 2 hands (0.8 slot wide cards) + bars and gaps.
-                    val slot = minOf((maxHeight - 132.dp) / 9.2f, (maxWidth - 32.dp - MAT_GAP * 6) / 7).coerceIn(48.dp, 104.dp)
-                    val hand = (slot.value * 0.8f).toInt().coerceAtLeast(42)
+                    val slot = minOf((maxHeight - 132.dp) / 9.2f, (maxWidth - 32.dp - MAT_GAP * 6) / 7).coerceIn(38.dp, 104.dp)  // small enough for a short window to need no scrolling
+                    val hand = (slot.value * 0.8f).toInt().coerceAtLeast(32)
                     Column(
                         Modifier.width(slot * 7 + MAT_GAP * 6 + 16.dp).fillMaxHeight().verticalScroll(rememberScrollState())
                             .padding(horizontal = 8.dp),
                     ) { board(slot, hand) }
                 }
                 // A wider side panel on a big window, so log lines wrap less.
-                BoxWithConstraints(Modifier.width(if (bigWindow) 460.dp else 380.dp).fillMaxHeight().padding(end = 12.dp, bottom = 12.dp)) {
+                BoxWithConstraints(Modifier.width(sideWidth).fillMaxHeight().padding(end = 12.dp, bottom = 12.dp)) {
                 // the log keeps most of the height: the panel under it (chain, choices, the bot's status)
                 // scrolls inside its share instead of pushing the log up
                 val panelMax = (maxHeight * 0.4f).coerceAtLeast(220.dp)

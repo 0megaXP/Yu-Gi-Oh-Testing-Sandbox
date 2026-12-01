@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -216,6 +217,8 @@ internal fun DuelBoardScreen(
     title: String? = null,
     actions: (@Composable () -> Unit)? = null,
     controls: (@Composable (DuelState) -> Unit)? = null,
+    /** More tabs next to the duel log (the replay review's engine analysis). */
+    logTabs: List<LogTab> = emptyList(),
 ) {
     val s = d.state
     val top = 1 - d.bottom
@@ -277,7 +280,7 @@ internal fun DuelBoardScreen(
                 }
                 // A wider side panel on a big window, so log lines wrap less.
                 Column(Modifier.width(if (bigWindow) 460.dp else 380.dp).fillMaxHeight().padding(end = 12.dp, bottom = 12.dp)) {
-                    LogPanel(d.log, d.names, colors, open = true, onToggle = {}, fill = true, modifier = Modifier.weight(1f))
+                    LogPanel(d.log, d.names, colors, open = true, onToggle = {}, fill = true, modifier = Modifier.weight(1f), tabs = logTabs)
                     Spacer(Modifier.height(8.dp))
                     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 3.dp, shape = RoundedCornerShape(12.dp)) {
                         Column(Modifier.heightIn(max = 640.dp).verticalScroll(rememberScrollState())) {
@@ -292,7 +295,7 @@ internal fun DuelBoardScreen(
         } else {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
                 board(58.dp, 42)
-                LogPanel(d.log, d.names, colors, showLog, onToggle = { showLog = !showLog })
+                LogPanel(d.log, d.names, colors, showLog, onToggle = { showLog = !showLog }, tabs = logTabs)
                 Spacer(Modifier.height(8.dp))
             }
 
@@ -635,6 +638,9 @@ private fun ZoneSlot(
     }
 }
 
+/** A tab next to the duel log: its title and what it shows (scrolls on its own). */
+class LogTab(val title: String, val content: @Composable ColumnScope.() -> Unit)
+
 @Composable
 private fun LogPanel(
     log: List<LogEntry>,
@@ -645,14 +651,34 @@ private fun LogPanel(
     /** Desktop side panel: the whole log, filling the panel's height. */
     fill: Boolean = false,
     modifier: Modifier = Modifier,
+    tabs: List<LogTab> = emptyList(),
 ) {
+    var tab by remember { mutableStateOf(0) }
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(10.dp),
         modifier = modifier.fillMaxWidth().padding(top = 6.dp),
     ) {
         Column(if (fill) Modifier.fillMaxSize().padding(10.dp) else Modifier.padding(10.dp)) {
+            if (tabs.isNotEmpty()) {
+                // Duel log | the other tabs, like the simulator's log with more pages
+                Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    (listOf("Duel log") + tabs.map { it.title }).forEachIndexed { i, t ->
+                        FilterChip(selected = tab == i, onClick = { tab = i }, label = { Text(t, maxLines = 1, overflow = TextOverflow.Ellipsis) })
+                    }
+                }
+                if (tab > 0) {
+                    val content = tabs.getOrNull(tab - 1)?.content
+                    Column(
+                        (if (fill) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().heightIn(max = 420.dp))
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) { content?.invoke(this) }
+                    return@Column
+                }
+            }
             Row(Modifier.fillMaxWidth().clickable(enabled = !fill, onClick = onToggle), verticalAlignment = Alignment.CenterVertically) {
-                Text("Duel log", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                if (tabs.isEmpty()) Text("Duel log", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                else Spacer(Modifier.weight(1f))
                 if (!fill) Text(if (open) "Show less" else "Show all", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
             }
             // Which colour is which player.

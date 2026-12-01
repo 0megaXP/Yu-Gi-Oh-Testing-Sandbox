@@ -100,6 +100,8 @@ fun ReplayReviewScreen(ui: UiState, vm: AppViewModel) {
     val s = r.state
     val d = DuelUi(
         active = true, state = s, bottom = r.viewer.coerceAtLeast(0), human = r.viewer, names = r.names,
+        // a saved simulator duel: both hands face up, as the simulator shows a bot duel
+        setup = com.ygosandbox.app.play.DuelSetup(reveal = r.viewer < 0),
         log = r.log.map { it.second }, moves = r.moves, activations = r.activations, picks = r.picks, moveBatch = r.moveBatch,
     )
     val marked = remember(r.review) { r.review?.moments?.filter { it.loss >= MARK_LOSS && !it.agrees }.orEmpty() }
@@ -154,9 +156,18 @@ fun ReplayReviewScreen(ui: UiState, vm: AppViewModel) {
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     r.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                    ReviewPanel(vm, r, marked)
                 }
             },
+            // the engine's review as a tab next to the duel log
+            logTabs = listOf(
+                LogTab(
+                    when {
+                        r.reviewing -> "Engine analysis…"
+                        r.review != null -> "Engine analysis (${marked.size})"
+                        else -> "Engine analysis"
+                    },
+                ) { ReviewPanel(vm, r, marked) },
+            ),
         )
         pager?.let { (codes, start) ->
             CardPager(
@@ -169,9 +180,8 @@ fun ReplayReviewScreen(ui: UiState, vm: AppViewModel) {
 
 @Composable
 private fun ReviewPanel(vm: AppViewModel, r: com.ygosandbox.app.play.ReplayImportUi, marked: List<ReviewMoment>) {
-    Surface(color = MaterialTheme.colorScheme.surfaceContainerHighest, shape = RoundedCornerShape(12.dp)) {
-        Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Engine review", fontWeight = FontWeight.SemiBold)
+    run {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             when {
                 r.reviewing -> {
                     val p = r.reviewProgress
@@ -204,7 +214,7 @@ private fun ReviewPanel(vm: AppViewModel, r: com.ygosandbox.app.play.ReplayImpor
                             else "${marked.size} where it would have played differently. Tap one to see the position.",
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         marked.forEach { m ->
                             Box(Modifier.clickable { vm.setReplayPlaying(false); vm.replayJump(m.step) }) {
                                 MomentCard(m, r.names, current = m.step == r.at)

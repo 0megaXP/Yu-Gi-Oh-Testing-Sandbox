@@ -60,6 +60,8 @@ sealed interface Screen {
     data object Settings : Screen
     /** A deck learning on this computer (Windows). */
     data object Learn : Screen
+    /** A replay file from outside the app, watched and reviewed by the engine. */
+    data object ReplayReview : Screen
 }
 
 enum class DbStatus { LOADING, MISSING, READY, DOWNLOADING, ERROR }
@@ -89,6 +91,8 @@ data class UiState(
     val duel: DuelUi = DuelUi(),
     /** Deck learning (Windows). */
     val learn: com.ygosandbox.app.play.LearnUi = com.ygosandbox.app.play.LearnUi(),
+    /** A replay imported from a file, watched and reviewed. */
+    val replayImport: com.ygosandbox.app.play.ReplayImportUi = com.ygosandbox.app.play.ReplayImportUi(),
 ) {
     val screen: Screen get() = stack.last()
 }
@@ -1045,5 +1049,171 @@ class AppViewModel : ViewModel() {
             refreshLearnStatuses()
         }
     }
+    // ---------- Imported replays: watched and reviewed ----------
+
+    private fun updateImport(change: (com.ygosandbox.app.play.ReplayImportUi) -> com.ygosandbox.app.play.ReplayImportUi) =
+        _ui.update { it.copy(replayImport = change(it.replayImport)) }
+
+    private var replayJob: Job? = null
+    private var reviewJob: Job? = null
+
+    /** Picks a replay file (the simulator's .json or a YGO Omega replay) and opens it. */
+    fun importReplay() {
+        viewModelScope.launch {
+            val files = AppPlatform.current.pickFiles("A replay", extensions = listOf("json", "bytes"))
+            val (name, bytes) = files.firstOrNull() ?: return@launch
+            openReplayFile(name, bytes)
+        }
+    }
+
+    fun openReplayFile(name: String, bytes: ByteArray) {
+        reviewJob?.cancel()
+        replayJob?.cancel()
+        updateImport { com.ygosandbox.app.play.ReplayImportUi(loading = "Reading $name…", reviewPlayers = it.reviewPlayers) }
+        replayJob = viewModelScope.launch {
+            runCatching {
+                val text = runCatching { String(bytes, Charsets.UTF_8).trim() }.getOrDefault("")
+                if (text.startsWith("{")) {
+                    // the simulator's own saved duel
+                    val o = org.json.JSONObject(text)
+                    if (!o.has("setup") || !o.has("responses")) error("This .json isn't a YGO Sandbox duel replay.")
+                    val names = o.optJSONArray("names")?.let { a -> (0 until a.length()).map { a.getString(it) } }?.takeIf { it.size == 2 }
+                        ?: listOf("Player 1", "Player 2")
+                    val replay = org.json.JSONObject().put("setup", o.getJSONObject("setup")).put("responses", o.getJSONArray("responses")).toString()
+                    updateImport {
+                        it.copy(replay = replay, title = name.substringBeforeLast('.'), source = "YGO Sandbox duel", names = names,
+                            viewer = -1, steps = o.getJSONArray("responses").length(), loading = null)
+                    }
+                } else {
+                    // a YGO Omega replay: the engine follows it in the rules core into a replay
+                    val raw = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        com.ygosandbox.app.combos.OmegaReplay.raw(bytes)
+                    }
+                    val decks = raw.decks.map { d ->
+                        d?.let { (all, _) ->
+                            val extra = all.filter { c -> db.find(c)?.isExtraDeck == true }
+                            all.filterNot { c -> db.find(c)?.isExtraDeck == true } to extra
+                        }
+                    }
+                    updateImport { it.copy(loading = "Rebuilding the game in the rules core…", omegaBytes = bytes) }
+                    val res = engine().followReplay(raw.messages, decks, game = name, perTurn = 0, wantReplay = true) { p ->
+                        updateImport { it.copy(loading = "Rebuilding the game in the rules core… ${p.phase}".trim()) }
+                    }
+                    val replay = res.replay ?: error(
+                        "The engine couldn't rebuild this game" + (if (res.stopped.isNotBlank()) ": ${res.stopped}." else ".") +
+                            " Watch it in Match history instead.",
+                    )
+                    val ro = org.json.JSONObject(replay)
+                    val rec = ro.optJSONArray("recorded")
+                    // engine player p is the replay's player rec[p]; the saving player is "You"
+                    val names = (0..1).map { p -> if ((rec?.optInt(p, p) ?: p) == raw.owner) "You" else "Opponent" }
+                    val me = names.indexOf("You").coerceAtLeast(0)
+                    val note = if (res.complete) null else
+                        "Rebuilt up to turn ${res.turnsFollowed} of ${res.turns}" +
+                            (if (res.stopped.isNotBlank()) " (${res.stopped})" else "") +
+                            ": the engine watches and reviews that part. The plain viewer shows the whole game."
+                    updateImport {
+                        it.copy(replay = replay, title = name.substringBeforeLast('.'), source = "YGO Omega replay", names = names,
+                            viewer = me, steps = ro.getJSONArray("responses").length(), note = note, loading = null)
+                    }
+                }
+                showReplayStep(0, forward = false)
+            }.onFailure { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                updateImport { it.copy(loading = null, error = e.message ?: e.toString()) }
+            }
+        }
+    }
+
+    /**
+     * Shows step [to] (0: the start), rebuilt by the engine. Going forward one step animates it;
+     * steps that show nothing (a window nobody answered) are passed over when [skipQuiet].
+     */
+    suspend fun showReplayStep(to: Int, forward: Boolean, skipQuiet: Boolean = false) {
+        val r = _ui.value.replayImport
+        val replay = r.replay ?: return
+        var at = to.coerceIn(0, r.steps)
+        val eng = engine()
+        while (true) {
+            val duel = eng.openReplay(replay, at)
+            val s = try { duel.state() } finally { duel.close() }
+            val quiet = s.log.isEmpty() && s.moves.isEmpty() && s.activations.isEmpty()
+            if (skipQuiet && quiet && at < r.steps) { at++; continue }
+            val names = r.names
+            val lines = s.log.mapIndexed { i, line ->
+                at to LogEntry(s.logPlayers.getOrElse(i) { -1 }, line.replace("[P0]", names[0]).replace("[P1]", names[1]))
+            }
+            updateImport {
+                it.copy(
+                    at = at, state = s,
+                    log = it.log.filter { (step, _) -> step < at } + lines,
+                    moves = if (forward) s.moves else emptyList(),
+                    activations = if (forward) s.activations else emptyList(),
+                    picks = if (forward) s.picks else emptyList(),
+                    moveBatch = if (forward) it.moveBatch + 1 else it.moveBatch,
+                    error = null,
+                )
+            }
+            return
+        }
+    }
+
+    fun replayStep(delta: Int) {
+        val r = _ui.value.replayImport
+        replayJob?.cancel()
+        replayJob = viewModelScope.launch {
+            runCatching { showReplayStep(r.at + delta, forward = delta == 1, skipQuiet = delta == 1) }
+                .onFailure { e -> if (e !is kotlinx.coroutines.CancellationException) updateImport { it.copy(error = e.message ?: e.toString()) } }
+        }
+    }
+
+    fun replayJump(to: Int) {
+        replayJob?.cancel()
+        replayJob = viewModelScope.launch {
+            runCatching { showReplayStep(to, forward = false) }
+                .onFailure { e -> if (e !is kotlinx.coroutines.CancellationException) updateImport { it.copy(error = e.message ?: e.toString()) } }
+        }
+    }
+
+    fun setReplayPlaying(on: Boolean) = updateImport { it.copy(playing = on) }
+
+    fun toggleReviewPlayer(p: Int) = updateImport {
+        val now = if (p in it.reviewPlayers) it.reviewPlayers - p else it.reviewPlayers + p
+        it.copy(reviewPlayers = now.ifEmpty { setOf(p) })
+    }
+
+    /** The engine reviews the replay's decisions (of the chosen players). */
+    fun reviewImportedReplay() {
+        val r = _ui.value.replayImport
+        val replay = r.replay ?: return
+        if (r.reviewing) return
+        updateImport { it.copy(reviewing = true, reviewProgress = null, review = null, error = null) }
+        reviewJob = viewModelScope.launch {
+            try {
+                val review = engine().reviewReplay(replay, r.reviewPlayers.sorted(), iterations = 400) { p ->
+                    updateImport { it.copy(reviewProgress = p) }
+                }
+                updateImport { it.copy(review = review) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                updateImport { it.copy(error = e.message ?: e.toString()) }
+            } finally {
+                updateImport { it.copy(reviewing = false, reviewProgress = null) }
+            }
+        }
+    }
+
+    /** Stops the review; what it had found is kept. */
+    fun stopReview() {
+        viewModelScope.launch { runCatching { engine().cancel() } }
+    }
+
+    fun closeImportedReplay() {
+        reviewJob?.cancel()
+        replayJob?.cancel()
+        updateImport { com.ygosandbox.app.play.ReplayImportUi(reviewPlayers = it.reviewPlayers) }
+    }
+
     fun dismissMessage() = _ui.update { it.copy(message = null) }
 }

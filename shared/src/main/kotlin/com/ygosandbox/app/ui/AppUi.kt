@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.ViewCarousel
@@ -97,6 +98,7 @@ fun SandboxApp(vm: AppViewModel) {
                     Screen.MatchHistory -> MatchHistoryScreen(ui, vm)
                     is Screen.ReplayViewer -> ReplayViewerScreen(vm, s.gameId)
                     Screen.Learn -> LearnScreen(ui, vm)
+                    Screen.ReplayReview -> ReplayReviewScreen(ui, vm)
                 }
                 }
                 }
@@ -164,6 +166,13 @@ private fun MainMenu(ui: UiState, vm: AppViewModel) {
                 "Your YGO Omega matches from the replay folder, Best of 3, with your record",
                 modifier = m,
             ) { vm.open(Screen.MatchHistory) } },
+            { m -> MenuTile(
+                Icons.Default.Insights, "Replay review",
+                if (ui.replayImport.replay != null) "Open: ${ui.replayImport.title}"
+                else "Open a replay file (a saved duel or a YGO Omega replay), watch it and let the engine review the plays",
+                badge = { TestBadge() },
+                modifier = m,
+            ) { vm.open(Screen.ReplayReview) } },
             { m -> MenuTile(
                 Icons.Default.School, "Engine training",
                 ui.learn.runningMode?.let { m -> "${m.title}: running now" }

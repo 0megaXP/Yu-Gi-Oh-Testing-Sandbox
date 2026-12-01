@@ -72,6 +72,11 @@ object LearningShare {
         get() = prefs.getBoolean("share", true)
         set(v) = prefs.edit().putBoolean("share", v).apply()
 
+    /** Duels played against the bot in the simulator go to the learning too (Windows; [sendDuels]). */
+    var shareDuels: Boolean
+        get() = prefs.getBoolean("share_duels", true)
+        set(v) = prefs.edit().putBoolean("share_duels", v).apply()
+
     // ---------------------------------------------------------------- sent games
 
     private fun load(f: File = file): Set<String> = runCatching {
@@ -228,6 +233,45 @@ object LearningShare {
     }
 
     /**
+     * Duels played against the bot in the simulator ([dir]'s pending folder: one replay per duel,
+     * with which player was the person): each is turned into what the nightly run learns from
+     * ([YgoEngine.simLessons]: start positions for self-play, the person's moves judged by the
+     * engine) and uploaded as local-sims-*.jsonl.gz. A duel leaves the folder once sent (or once
+     * the engine can't read it). Card ids and the engine's numbers only, no names. Returns how many
+     * duels were sent.
+     */
+    suspend fun sendDuels(dir: File, engine: suspend () -> YgoEngine): Int {
+        if (!enabled || !shareDuels || token.isBlank()) return 0
+        val pending = withContext(Dispatchers.IO) {
+            File(dir, "pending").listFiles { f -> f.isFile && f.name.endsWith(".json") }?.sortedBy { it.name }.orEmpty()
+        }
+        if (pending.isEmpty()) return 0
+        val out = StringBuilder()
+        val done = ArrayList<File>()
+        for (f in pending) {
+            val o = withContext(Dispatchers.IO) { runCatching { JSONObject(f.readText()) }.getOrNull() }
+            if (o == null) {
+                withContext(Dispatchers.IO) { f.delete() }
+                continue
+            }
+            val lessons = try {
+                engine().simLessons(o.toString(), o.optInt("human", -1), hash(f.name + o.optJSONArray("responses")?.length()))
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                // an engine without the task keeps the duel for later; an unreadable duel goes
+                if (e.message.orEmpty().contains("update the engine")) break
+                withContext(Dispatchers.IO) { f.delete() }
+                continue
+            }
+            out.append(lessons.jsonl)
+            done += f
+        }
+        if (out.isNotEmpty()) upload(gzip(out.toString().toByteArray()), "local-sims")
+        withContext(Dispatchers.IO) { done.forEach { it.delete() } }
+        return done.size
+    }
+
+    /**
      * The training games that ran too long or got stuck (the engine's slow_games.jsonl in [dir]: a
      * move the engine had to cancel, a game cut at its time limit, one that never ended, each with
      * the game as a replay), not sent yet: uploaded as local-slow-*.jsonl.gz to ml-data, so the
@@ -272,6 +316,59 @@ object LearningShare {
             n++
         }
         n
+    }
+
+    /**
+     * The test games' results ("Test new bots": [dir]'s arena_pairs.jsonl, a line per pair of games
+     * against the current bots) not sent yet: uploaded as local-arena-*.jsonl.gz, which the next
+     * nightly run counts with its own arena. Returns how many pairs were sent.
+     */
+    suspend fun sendArena(dir: File): Int = withContext(Dispatchers.IO) {
+        if (!enabled || token.isBlank()) return@withContext 0
+        val f = File(dir, "arena_pairs.jsonl")
+        if (!f.isFile) return@withContext 0
+        val text = f.readText()
+        // (the engine may be writing a line right now: only whole lines)
+        val lines = text.substring(0, text.lastIndexOf('\n') + 1).lines().filter { it.isNotBlank() }
+        val countFile = File(dir, "uploaded_arena.txt")
+        val sent = runCatching { countFile.readText().trim().toInt() }.getOrDefault(0).coerceAtMost(lines.size)
+        val fresh = lines.drop(sent)
+        if (fresh.isEmpty()) return@withContext 0
+        upload(gzip(fresh.joinToString("\n", postfix = "\n").toByteArray()), "local-arena")
+        countFile.writeText(lines.size.toString())
+        fresh.size
+    }
+
+    /**
+     * The nightly run's new bots it couldn't decide on yet (arena-candidates.json in ml-data, public,
+     * written by its keep job): {"run","iterations","turns","parts":[{"part","hash","model",...}]}, or
+     * null when there are none. Fetched at most every hour (kept in [cache]).
+     */
+    suspend fun arenaCandidates(cache: File): JSONObject? = withContext(Dispatchers.IO) {
+        val fresh = cache.isFile && System.currentTimeMillis() - cache.lastModified() < 3600_000L
+        if (!fresh) runCatching {
+            val conn = URL("https://github.com/$REPO/releases/download/$TAG/arena-candidates.json").openConnection() as HttpURLConnection
+            conn.instanceFollowRedirects = true
+            conn.connectTimeout = 20_000
+            conn.readTimeout = 120_000
+            conn.setRequestProperty("User-Agent", "YGOSandbox")
+            try {
+                cache.parentFile?.mkdirs()
+                when (conn.responseCode) {
+                    in 200..299 -> {
+                        val text = conn.inputStream.bufferedReader().use { it.readText() }
+                        val tmp = File(cache.parentFile, cache.name + ".tmp")
+                        tmp.writeText(text)
+                        com.ygosandbox.app.platform.replaceFile(tmp, cache)
+                    }
+                    404 -> cache.writeText("{}")  // none now
+                    else -> Unit
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }
+        runCatching { JSONObject(cache.readText()) }.getOrNull()?.takeIf { (it.optJSONArray("parts")?.length() ?: 0) > 0 }
     }
 
     /**
@@ -369,6 +466,74 @@ object LearningShare {
         val name = "$kind-${System.currentTimeMillis()}-${hash(java.util.UUID.randomUUID().toString()).take(6)}.jsonl.gz"
         val (code, text) = request("POST", "https://uploads.github.com/repos/$REPO/releases/$release/assets?name=$name", gz, "application/gzip")
         if (code !in 200..299) throw IllegalStateException(problem(code, text))
+        // this computer's uploads, by name: the nightly runs' reports list the ones they used
+        if (kind.startsWith("local-")) synchronized(this@LearningShare) {
+            save((load(myUploadsFile) + name).toList().takeLast(3000).toSet(), myUploadsFile)
+        }
+    }
+
+    private val myUploadsFile get() = File(AppPlatform.current.filesDir, "learning_my_uploads.json")
+
+    /** One nightly run, as far as this computer's work goes ([nightRuns]). */
+    data class NightRun(
+        val run: String,
+        /** When it ended (ms). */
+        val at: Long,
+        /** This computer's uploads it learned from (games, simulator duels, test games). */
+        val mine: Int,
+        /** All computers': games played, the moves of simulator duels judged. */
+        val games: Int,
+        val simMoves: Int,
+        /** Each new part tested: its decision (keep, reject, pending), the pairs of games in all and the computers' share. */
+        val parts: List<Part>,
+        /** What it kept, in words ("" when nothing). */
+        val changed: String,
+    ) {
+        data class Part(val part: String, val decision: String, val pairs: Int, val computerPairs: Int, val mean: Double)
+    }
+
+    /**
+     * What the latest nightly runs did with the computers' work (night-reports.json in ml-data,
+     * public, written by each run's keep job), newest first: how much of this computer's uploads
+     * each used, and what it decided. Fetched at most every 30 minutes (kept in [cache]).
+     */
+    suspend fun nightRuns(cache: File): List<NightRun> = withContext(Dispatchers.IO) {
+        val fresh = cache.isFile && System.currentTimeMillis() - cache.lastModified() < 30 * 60_000L
+        if (!fresh) runCatching {
+            val conn = URL("https://github.com/$REPO/releases/download/$TAG/night-reports.json").openConnection() as HttpURLConnection
+            conn.instanceFollowRedirects = true
+            conn.connectTimeout = 20_000
+            conn.readTimeout = 60_000
+            conn.setRequestProperty("User-Agent", "YGOSandbox")
+            try {
+                if (conn.responseCode in 200..299) {
+                    val text = conn.inputStream.bufferedReader().use { it.readText() }
+                    cache.parentFile?.mkdirs()
+                    val tmp = File(cache.parentFile, cache.name + ".tmp")
+                    tmp.writeText(text)
+                    com.ygosandbox.app.platform.replaceFile(tmp, cache)
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }
+        val mine = load(myUploadsFile)
+        val runs = runCatching { JSONObject(cache.readText()).optJSONArray("runs") }.getOrNull() ?: return@withContext emptyList()
+        (0 until runs.length()).map { i ->
+            val r = runs.getJSONObject(i)
+            val files = r.optJSONArray("files")
+            val parts = r.optJSONObject("parts")
+            NightRun(
+                run = r.optString("run"), at = r.optLong("at") * 1000,
+                mine = files?.let { f -> (0 until f.length()).count { f.getString(it) in mine } } ?: 0,
+                games = r.optInt("games"), simMoves = r.optInt("sim_moves"),
+                parts = parts?.keys()?.asSequence()?.map { k ->
+                    val p = parts.getJSONObject(k)
+                    NightRun.Part(k, p.optString("decision"), p.optInt("pairs"), p.optInt("computer_pairs"), p.optDouble("pair_mean", 0.5))
+                }?.toList().orEmpty(),
+                changed = r.optString("changed"),
+            )
+        }
     }
 
     /** The ml-data release (made here when the nightly run hasn't made it yet). */

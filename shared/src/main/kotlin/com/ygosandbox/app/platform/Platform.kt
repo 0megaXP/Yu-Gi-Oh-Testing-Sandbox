@@ -56,6 +56,12 @@ interface Platform {
     /** A long job started; [first] when no other job was running (Android starts its service). */
     fun onWorkStarted(first: Boolean) {}
 
+    /**
+     * Seconds since the last keyboard or mouse input anywhere on the device (training by itself
+     * waits for an idle computer), or null where the system doesn't tell.
+     */
+    fun idleSeconds(): Long? = null
+
     /** Shown when a job was cut short because the app was closed by the system. */
     val interruptedHint: String
         get() = "Open the app again and run it once more: it continues where it stopped."

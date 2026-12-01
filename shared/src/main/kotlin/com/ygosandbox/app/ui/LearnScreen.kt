@@ -98,6 +98,10 @@ fun LearnScreen(ui: UiState, vm: AppViewModel) {
                             "and move policy, as if this computer were one more nightly runner."
                         TrainMode.DEEPEN -> "Searches many opening hands deeply and sends the combo lines it finds to the shared pool the " +
                             "nightly bots play their combos from, a few hands at a time. It improves how well the bots combo."
+                        TrainMode.ARENA -> "Plays the nightly run's new bots (a network or move policy it trained but couldn't yet tell " +
+                            "apart from the current one) against the current bots, every deal twice with the seats swapped, and sends " +
+                            "the results to its arena: new bots that are better get kept sooner, worse ones dropped sooner." +
+                            (if (l.arenaPairs > 0) " ${l.arenaPairs} pairs of test games played on this computer so far." else "")
                         TrainMode.DECK -> "One deck plays bot matches and learns a network and a move policy of its own, kept only when " +
                             "they do at least as well in a test on the same deals; its bots in the duel simulator use them. Its games " +
                             "also go to the nightly learning. Best for your own builds the nightly runs don't play."
@@ -134,6 +138,7 @@ fun LearnScreen(ui: UiState, vm: AppViewModel) {
                         )
                     }
                 }
+                TrainMode.ARENA -> Unit
                 TrainMode.DECK -> {
                     Section("Deck to learn") {
                         DeckTagPicker(
@@ -173,6 +178,30 @@ fun LearnScreen(ui: UiState, vm: AppViewModel) {
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            Section("By itself") {
+                val canIdle = remember { vm.idleSeconds != null }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    com.ygosandbox.app.play.AutoTrain.entries.forEach { a ->
+                        FilterChip(
+                            selected = l.auto == a, enabled = a != com.ygosandbox.app.play.AutoTrain.IDLE || canIdle,
+                            onClick = { vm.setAutoTrain(a) }, label = { Text(a.title) },
+                        )
+                    }
+                }
+                Text(
+                    when (l.auto) {
+                        com.ygosandbox.app.play.AutoTrain.OFF ->
+                            "A session you start that is cut off by closing the app or restarting the computer continues when the app opens again."
+                        com.ygosandbox.app.play.AutoTrain.IDLE ->
+                            "After 10 minutes without anyone using the computer, it starts ${l.autoMode?.title?.let { "\"$it\"" } ?: "training"} " +
+                                "(with the settings chosen when you switched this on) and stops as soon as you are back. The app must be open."
+                        com.ygosandbox.app.play.AutoTrain.NIGHT ->
+                            "From 1:00 to 7:00 it runs ${l.autoMode?.title?.let { "\"$it\"" } ?: "training"} (with the settings chosen when you " +
+                                "switched this on). The app must be open and the computer awake."
+                    } + " Pick another mode or other settings above and choose this again to change what it trains.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             l.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             if (enabled) Button(onClick = { vm.startLearning() }, enabled = l.mode != TrainMode.DECK || l.deckKey != null) { Text("Start") }
 
@@ -190,6 +219,8 @@ fun LearnScreen(ui: UiState, vm: AppViewModel) {
                         },
                 )
             }
+
+            if (l.nights.isNotEmpty()) NightRuns(l.nights)
 
             val learned = l.statuses.entries.sortedByDescending { it.value.updated }
             if (learned.isNotEmpty()) {
@@ -217,12 +248,57 @@ private fun ShareNote(l: com.ygosandbox.app.play.LearnUi) {
             Text(
                 if (on) "What it does is sent to the engine's nightly learning on GitHub every 15 minutes and when a session " +
                     "ends (numbers and card ids only, like your replays)." +
-                    (if (l.shared + l.sharedLines > 0) " Sent this time: ${l.shared} games, ${l.sharedLines} batches of combo lines." else "")
+                    (if (l.shared + l.sharedLines + l.sharedPairs > 0) " Sent this time: ${l.shared} games, ${l.sharedLines} batches of combo lines" +
+                        (if (l.sharedPairs > 0) ", ${l.sharedPairs} pairs of test games." else ".") else "")
                 else "Nothing reaches the engine's nightly learning until you set the GitHub token and turn on sharing in " +
                     "Settings. What is done is kept here and sent then.",
                 style = MaterialTheme.typography.bodySmall,
             )
             l.shareError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        }
+    }
+}
+
+/** What the latest nightly runs did with this computer's work (night-reports.json). */
+@Composable
+private fun NightRuns(nights: List<com.ygosandbox.app.history.LearningShare.NightRun>) {
+    val fmt = remember { java.time.format.DateTimeFormatter.ofPattern("EEE d MMM, HH:mm") }
+    val names = mapOf(
+        "value_net" to "value network", "value_net_half" to "value network (half strength)", "policy" to "move policy",
+        "nonengine_timing" to "non-engine timing", "eval_params" to "evaluator settings",
+    )
+    Text("The nightly runs", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+    val withMine = nights.filter { it.mine > 0 }
+    Text(
+        if (withMine.isEmpty()) "None of the latest runs has used this computer's work yet: what is sent now goes into the next one."
+        else "${withMine.size} of the latest ${nights.size} runs learned from this computer's work.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    nights.take(4).forEach { n ->
+        Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(12.dp)) {
+            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val time = java.time.Instant.ofEpochMilli(n.at).atZone(java.time.ZoneId.systemDefault()).format(fmt)
+                Text(time, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    (if (n.mine > 0) "Used ${n.mine} of this computer's uploads. " else "Nothing from this computer. ") +
+                        "From all computers: ${n.games} games" + (if (n.simMoves > 0) ", ${n.simMoves} moves from simulator duels" else "") + ".",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                n.parts.forEach { p ->
+                    val what = names[p.part] ?: p.part
+                    val verdict = when (p.decision) {
+                        "keep" -> "kept"
+                        "reject" -> "dropped"
+                        else -> "still undecided, tested again next run"
+                    }
+                    Text(
+                        "New $what: $verdict (${p.pairs} pairs of games, the new one scoring ${"%.0f".format(p.mean * 100)}%" +
+                            (if (p.computerPairs > 0) "; ${p.computerPairs} pairs played on computers" else "") + ")",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (n.changed.isNotBlank()) Text("Kept: ${n.changed}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+            }
         }
     }
 }
@@ -326,6 +402,10 @@ private fun RunningCard(l: com.ygosandbox.app.play.LearnUi, choices: List<DeckCh
                     else -> l.runningMode.title
                 },
                 style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+            )
+            if (l.autoStarted || l.resumed) Text(
+                if (l.autoStarted) "Started by itself (${l.auto.title.lowercase()})." else "Continues the session cut off when the app was closed.",
+                style = MaterialTheme.typography.bodySmall,
             )
             Text(
                 when {

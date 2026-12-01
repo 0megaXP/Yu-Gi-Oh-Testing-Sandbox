@@ -54,6 +54,8 @@ dependencies {
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.0.4")
     implementation("com.google.code.gson:gson:2.11.0")
     implementation("org.json:json:20240303")
+    // Windows' idle time (GetLastInputInfo), for training by itself while nobody uses the computer.
+    implementation("net.java.dev.jna:jna-platform:5.14.0")
     // Combos/Replays: YouTube search (reading the videos themselves is phone-only for now).
     implementation("com.github.teamnewpipe:NewPipeExtractor:v0.26.5")
 }

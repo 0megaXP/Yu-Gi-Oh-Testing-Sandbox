@@ -120,6 +120,7 @@ class AppViewModel : ViewModel() {
         checkForUpdates(manual = false)
         viewModelScope.launch { openCardDatabase() }
         viewModelScope.launch { autoLearn() }
+        viewModelScope.launch { autoTraining() }
         viewModelScope.launch { engineUpdates() }
     }
 
@@ -703,6 +704,7 @@ class AppViewModel : ViewModel() {
                 publishDuelState(duel)
                 updateDuel { it.copy(starting = false) }
                 playDuel(duel)
+                queueDuelForLearning()
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -780,6 +782,35 @@ class AppViewModel : ViewModel() {
             }
             publishDuelState(duel)
         }
+    }
+
+    /**
+     * A finished duel the person played against the bot, kept for the engine's nightly learning
+     * (Windows, when sharing is on): written to the learning folder at once, then judged and sent
+     * in the background (LearningShare.sendDuels); one not sent yet goes with the next.
+     */
+    private fun queueDuelForLearning() {
+        val d = _ui.value.duel
+        val share = com.ygosandbox.app.history.LearningShare
+        val setup = d.replaySetup ?: return
+        if (!canLearn || d.human !in 0..1 || d.state?.ended != true || !share.enabled || !share.shareDuels) return
+        viewModelScope.launch {
+            runCatching {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val dir = java.io.File(duelsRoot, "pending").apply { mkdirs() }
+                    val o = org.json.JSONObject().put("setup", org.json.JSONObject(setup))
+                        .put("responses", org.json.JSONArray(d.replayAnswers)).put("human", d.human)
+                    java.io.File(dir, "duel-${System.currentTimeMillis()}.json").writeText(o.toString())
+                }
+            }
+            sendDuels()
+        }
+    }
+
+    private val duelsRoot get() = java.io.File(AppPlatform.current.filesDir, "duels")
+
+    private suspend fun sendDuels() = learnShareLock.withLock {
+        runCatching { com.ygosandbox.app.history.LearningShare.sendDuels(duelsRoot, ::engine) }
     }
 
     /**
@@ -903,16 +934,28 @@ class AppViewModel : ViewModel() {
         // work of earlier sessions not sent yet (no token then, offline, or the app closed mid-session)
         if (_ui.value.learn.running == null) viewModelScope.launch { shareAll() }
         viewModelScope.launch {
+            val nights = runCatching {
+                com.ygosandbox.app.history.LearningShare.nightRuns(java.io.File(learnRoot, "night-reports.json"))
+            }.getOrDefault(emptyList())
+            updateLearn { it.copy(nights = nights) }
+        }
+        viewModelScope.launch {
             val l = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 val map = playDeckChoices().associate { it.key to com.ygoengine.LearnStatus.read(learnFolder(it.key)) }
                     .filterValues { it.games > 0 || it.learned }
                 fun counter(key: String, field: String) = runCatching {
                     org.json.JSONObject(java.io.File(learnFolder(key), "status.json").readText()).optLong(field)
                 }.getOrDefault(0L)
-                Triple(map, counter(com.ygosandbox.app.play.LearnUi.FORMAT_KEY, "games"),
+                val pairs = runCatching {
+                    java.io.File(learnFolder(com.ygosandbox.app.play.LearnUi.ARENA_KEY), "arena_pairs.jsonl").useLines { it.count().toLong() }
+                }.getOrDefault(0L)
+                Triple(map, counter(com.ygosandbox.app.play.LearnUi.FORMAT_KEY, "games") to pairs,
                     counter(com.ygosandbox.app.play.LearnUi.DEEPEN_KEY, "hands") to counter(com.ygosandbox.app.play.LearnUi.DEEPEN_KEY, "pieces"))
             }
-            updateLearn { it.copy(statuses = l.first, formatGames = l.second, deepenHands = l.third.first, deepenPieces = l.third.second) }
+            updateLearn {
+                it.copy(statuses = l.first, formatGames = l.second.first, arenaPairs = l.second.second, deepenHands = l.third.first,
+                    deepenPieces = l.third.second)
+            }
         }
     }
 
@@ -928,9 +971,92 @@ class AppViewModel : ViewModel() {
     fun setLearnMinutes(m: Int) = updateLearn { it.copy(minutes = m.coerceIn(10, 24 * 60)) }
 
     /** Starts the session of the chosen mode. */
-    fun startLearning() {
+    fun startLearning() = startSession(_ui.value.learn, auto = false)
+
+    // ---- training by itself: when the computer is idle or at night, and again after a restart
+
+    private val learnPrefs get() = AppPlatform.current.preferences("learning")
+
+    /** A session's settings as JSON: what it trains, for how long (until [ends]). */
+    private fun sessionJson(l: com.ygosandbox.app.play.LearnUi, ends: Long) = org.json.JSONObject()
+        .put("mode", l.mode.name).put("deckKey", l.deckKey ?: "").put("opponents", org.json.JSONArray(l.opponents.toList()))
+        .put("deepenDecks", org.json.JSONArray(l.deepenDecks.toList())).put("depth", l.depth).put("ends", ends)
+
+    private fun sessionFrom(o: org.json.JSONObject, base: com.ygosandbox.app.play.LearnUi): com.ygosandbox.app.play.LearnUi? {
+        val mode = runCatching { com.ygosandbox.app.play.TrainMode.valueOf(o.optString("mode")) }.getOrNull() ?: return null
+        fun set(name: String) = o.optJSONArray(name)?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() } ?: emptySet()
+        return base.copy(mode = mode, deckKey = o.optString("deckKey").ifBlank { null }, opponents = set("opponents"),
+            deepenDecks = set("deepenDecks"), depth = o.optInt("depth", base.depth))
+    }
+
+    /** Trains by itself: [AutoTrain.IDLE] while nobody uses the computer, [AutoTrain.NIGHT] from 1:00 to 7:00. */
+    fun setAutoTrain(a: com.ygosandbox.app.play.AutoTrain) {
         val l = _ui.value.learn
-        if (l.running != null) return
+        learnPrefs.edit().putString("auto", a.name).putString("auto_session", sessionJson(l, 0).toString()).apply()
+        updateLearn { it.copy(auto = a, autoMode = l.mode) }
+    }
+
+    /** Seconds since the last keyboard or mouse input on this computer, or null when the system doesn't tell. */
+    val idleSeconds: Long? get() = runCatching { AppPlatform.current.idleSeconds() }.getOrNull()
+
+    private fun nightMinutesLeft(): Int? {
+        val now = java.time.LocalTime.now()
+        if (now.hour < AUTO_NIGHT_START || now.hour >= AUTO_NIGHT_END) return null
+        return (AUTO_NIGHT_END * 60 - (now.hour * 60 + now.minute)).coerceAtLeast(1)
+    }
+
+    /**
+     * The loop behind training by itself (Windows): a session cut off by closing the app (or the
+     * computer restarting) continues when the app opens again; with [AutoTrain] on, a session of
+     * the chosen mode starts when the computer is idle or the night begins, and stops (its
+     * finished games kept and sent) when someone uses the computer again or the night ends.
+     */
+    private suspend fun autoTraining() {
+        if (!canLearn) return
+        val auto = runCatching { com.ygosandbox.app.play.AutoTrain.valueOf(learnPrefs.getString("auto", "OFF") ?: "OFF") }
+            .getOrDefault(com.ygosandbox.app.play.AutoTrain.OFF)
+        val autoSession = runCatching { org.json.JSONObject(learnPrefs.getString("auto_session", "{}") ?: "{}") }.getOrNull()
+        updateLearn { it.copy(auto = auto, autoMode = autoSession?.let { o -> sessionFrom(o, it)?.mode }) }
+        kotlinx.coroutines.delay(20_000)  // (the decks and the card database load first)
+        // a session the app's closing cut off: the time it had left
+        runCatching { org.json.JSONObject(learnPrefs.getString("resume", "") ?: "") }.getOrNull()?.let { o ->
+            val left = ((o.optLong("ends") - System.currentTimeMillis()) / 60_000L).toInt()
+            val l = sessionFrom(o, _ui.value.learn)
+            if (l != null && left >= 5 && _ui.value.learn.running == null) {
+                CrashReports.note("Training: resuming the ${l.mode.title} session cut off by closing the app ($left min left)")
+                startSession(l.copy(minutes = left), auto = false, resumed = true)
+            } else {
+                learnPrefs.edit().remove("resume").apply()
+            }
+        }
+        while (true) {
+            kotlinx.coroutines.delay(30_000)
+            val l = _ui.value.learn
+            val idle = idleSeconds
+            val night = nightMinutesLeft()
+            if (l.running == null) {
+                val minutes = when (l.auto) {
+                    com.ygosandbox.app.play.AutoTrain.OFF -> null
+                    com.ygosandbox.app.play.AutoTrain.IDLE -> if (idle != null && idle >= AUTO_IDLE_MINUTES * 60) 24 * 60 else null
+                    com.ygosandbox.app.play.AutoTrain.NIGHT -> night?.takeIf { it >= 10 }
+                } ?: continue
+                val o = runCatching { org.json.JSONObject(learnPrefs.getString("auto_session", "{}") ?: "{}") }.getOrNull() ?: continue
+                val session = sessionFrom(o, l) ?: continue
+                CrashReports.note("Training by itself (${l.auto}): ${session.mode.title} for $minutes min")
+                startSession(session.copy(minutes = minutes), auto = true)
+            } else if (l.autoStarted && !l.stopping) {
+                val back = l.auto == com.ygosandbox.app.play.AutoTrain.IDLE && idle != null && idle < 20
+                val over = l.auto == com.ygosandbox.app.play.AutoTrain.NIGHT && night == null
+                if (back || over || l.auto == com.ygosandbox.app.play.AutoTrain.OFF) stopLearning()
+            }
+        }
+    }
+
+    private fun startSession(l: com.ygosandbox.app.play.LearnUi, auto: Boolean, resumed: Boolean = false) {
+        if (_ui.value.learn.running != null) return
+        // a session started here is resumed after a restart (one by itself follows its own rule)
+        if (!auto) learnPrefs.edit().putString("resume", sessionJson(l, System.currentTimeMillis() + l.minutes * 60_000L).toString()).apply()
+        updateLearn { it.copy(autoStarted = auto, resumed = resumed) }
         when (l.mode) {
             com.ygosandbox.app.play.TrainMode.DECK -> {
                 val deck = deckChoice(l.deckKey) ?: run { updateLearn { it.copy(error = "Pick the deck to learn") }; return }
@@ -951,6 +1077,21 @@ class AppViewModel : ViewModel() {
                     val pool = com.ygosandbox.app.history.LearningShare.comboPool(java.io.File(learnRoot, "combo-pool.json"))
                     val r = engine.contributeGames(dir, l.minutes.toDouble(), iterations = l.depth, pool = pool, onProgress = onProgress)
                     updateLearn { it.copy(lastSession = "Last session: ${r.games} games of the format's decks" + if (r.cancelled) ", stopped early." else ".") }
+                }
+            }
+            com.ygosandbox.app.play.TrainMode.ARENA -> {
+                CrashReports.note("Training: testing the nightly run's new bots for ${l.minutes} min")
+                runSession(com.ygosandbox.app.play.LearnUi.ARENA_KEY, l.mode) { engine, dir, onProgress ->
+                    val share = com.ygosandbox.app.history.LearningShare
+                    val c = share.arenaCandidates(java.io.File(learnRoot, "arena-candidates.json"))
+                        ?: throw IllegalStateException("The nightly runs have no undecided new bots to test right now (they post them " +
+                            "when one needs more games). Try again after the next run, or pick another mode.")
+                    val pool = share.comboPool(java.io.File(learnRoot, "combo-pool.json"))
+                    val r = engine.testCandidates(
+                        dir, l.minutes.toDouble(), c.getJSONArray("parts"),
+                        iterations = c.optInt("iterations", 200), turns = c.optInt("turns", 12), pool = pool, onProgress = onProgress,
+                    )
+                    updateLearn { it.copy(lastSession = "Last session: ${r.pairs} pairs of test games against the current bots" + if (r.cancelled) ", stopped early." else ".") }
                 }
             }
             com.ygosandbox.app.play.TrainMode.DEEPEN -> {
@@ -993,16 +1134,18 @@ class AppViewModel : ViewModel() {
                 engine = AppPlatform.current.openEngine()
                 learnEngine = engine
                 work(engine, dir) { p -> updateLearn { it.copy(progress = p) } }
+                learnPrefs.edit().remove("resume").apply()  // (ended: nothing to resume)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 CrashReports.note("Training stopped by an error: $e")
+                learnPrefs.edit().remove("resume").apply()
                 updateLearn { it.copy(error = e.message ?: e.toString()) }
             } finally {
                 ticker.cancel()
                 learnEngine = null
                 engine?.close()
-                updateLearn { it.copy(running = null, runningMode = null, stopping = false, progress = null) }
+                updateLearn { it.copy(running = null, runningMode = null, stopping = false, progress = null, autoStarted = false) }
                 refreshLearnStatuses()  // (sends what is left)
             }
         }
@@ -1020,10 +1163,14 @@ class AppViewModel : ViewModel() {
         runCatching {
             val games = if (java.io.File(dir, "positions.jsonl").isFile) share.sendLocal(dir, skipLatest = !final) else 0
             val lines = if (java.io.File(dir, "newpieces").isDirectory) share.sendLines(dir) else 0
+            // the test games' results ("Test new bots"), for the next nightly arena
+            val pairs = if (java.io.File(dir, "arena_pairs.jsonl").isFile) share.sendArena(dir) else 0
             // games that ran too long or got stuck: as replays, for the engine's fixes
             runCatching { share.sendSlow(dir) }
-            games to lines
-        }.onSuccess { (g, n) -> if (g + n > 0) updateLearn { it.copy(shared = it.shared + g, sharedLines = it.sharedLines + n, shareError = null) } }
+            Triple(games, lines, pairs)
+        }.onSuccess { (g, n, p) ->
+            if (g + n + p > 0) updateLearn { it.copy(shared = it.shared + g, sharedLines = it.sharedLines + n, sharedPairs = it.sharedPairs + p, shareError = null) }
+        }
             .onFailure { e -> updateLearn { it.copy(shareError = "Couldn't send to the engine's learning: ${e.message ?: e}") } }
     }
 
@@ -1031,10 +1178,12 @@ class AppViewModel : ViewModel() {
         if (!com.ygosandbox.app.history.LearningShare.enabled) return
         val dirs = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { learnRoot.listFiles { f -> f.isDirectory }?.toList().orEmpty() }
         dirs.forEach { shareFolder(it, final = true) }
+        if (canLearn) sendDuels()
     }
 
     /** Stops after the game (or batch of hands) being played; what was finished is kept and sent. */
     fun stopLearning() {
+        learnPrefs.edit().remove("resume").apply()
         updateLearn { it.copy(stopping = true) }
         learnEngine?.cancel()
     }
@@ -1217,3 +1366,8 @@ class AppViewModel : ViewModel() {
 
     fun dismissMessage() = _ui.update { it.copy(message = null) }
 }
+
+/** Training by itself: idle this many minutes before a session starts; the night from / to these hours. */
+private const val AUTO_IDLE_MINUTES = 10
+private const val AUTO_NIGHT_START = 1
+private const val AUTO_NIGHT_END = 7

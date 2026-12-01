@@ -116,6 +116,21 @@ class DesktopPlatform(private val resources: File?) : Platform {
         return System.getenv("LOCALAPPDATA")?.let { File(it, "YGO Sandbox/YGO Sandbox.exe") }?.takeIf { it.exists() }
     }
 
+    // Windows' last input time (GetLastInputInfo, through JNA); null if it can't be read.
+    override fun idleSeconds(): Long? {
+        if (!name.startsWith("Windows")) return null
+        return runCatching {
+            val info = com.sun.jna.platform.win32.WinUser.LASTINPUTINFO()
+            if (!com.sun.jna.platform.win32.User32.INSTANCE.GetLastInputInfo(info)) null
+            else {
+                // (both tick counts wrap after 49.7 days: their difference as unsigned 32-bit)
+                val now = com.sun.jna.platform.win32.Kernel32.INSTANCE.GetTickCount().toLong() and 0xffffffffL
+                val last = info.dwTime.toLong() and 0xffffffffL
+                ((now - last) and 0xffffffffL) / 1000
+            }
+        }.getOrNull()
+    }
+
     override val interruptedHint = "Open the app again and run it once more: it continues where it stopped."
 
     /** YGO Omega keeps its replays under %USERPROFILE%\AppData\LocalLow\Duelists Unite\YGO Omega. */

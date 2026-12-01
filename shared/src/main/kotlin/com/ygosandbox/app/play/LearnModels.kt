@@ -10,8 +10,17 @@ enum class TrainMode(val title: String) {
     FORMAT("Play the format's games"),
     /** Opening hands searched deeply: combo lines for the shared pool the nightly bots play from. */
     DEEPEN("Deepen combo lines"),
+    /** The nightly run's undecided new bots (network, policy...) against the current ones: the arena's games. */
+    ARENA("Test new bots"),
     /** One deck learns its own network and policy (its bots use them here); its games go to the nightly learning too. */
     DECK("Learn one of my decks"),
+}
+
+/** Training by itself on this computer (Windows): never, while nobody uses it, or at night. */
+enum class AutoTrain(val title: String) {
+    OFF("Only when I start it"),
+    IDLE("When the computer is idle"),
+    NIGHT("Every night (1:00-7:00)"),
 }
 
 /**
@@ -42,6 +51,7 @@ data class LearnUi(
     /** Games and combo-line batches sent to the engine's nightly learning in this app session, and the last upload's problem. */
     val shared: Int = 0,
     val sharedLines: Int = 0,
+    val sharedPairs: Int = 0,
     val shareError: String? = null,
     /** Every deck's learning so far, by [DeckChoice.key]. */
     val statuses: Map<String, LearnStatus> = emptyMap(),
@@ -49,9 +59,20 @@ data class LearnUi(
     val formatGames: Long = 0,
     val deepenHands: Long = 0,
     val deepenPieces: Long = 0,
+    /** Training by itself, and the mode it trains (as chosen when it was switched on). */
+    val auto: AutoTrain = AutoTrain.OFF,
+    val autoMode: TrainMode? = null,
+    /** The session running now was started by itself ([auto]) / continues one cut off by closing the app. */
+    val autoStarted: Boolean = false,
+    val resumed: Boolean = false,
+    /** The latest nightly runs and what they did with this computer's work. */
+    val nights: List<com.ygosandbox.app.history.LearningShare.NightRun> = emptyList(),
+    /** Pairs of test games played on this computer so far (ARENA mode). */
+    val arenaPairs: Long = 0,
 ) {
     companion object {
         const val FORMAT_KEY = "_format"
         const val DEEPEN_KEY = "_deepen"
+        const val ARENA_KEY = "_arena"
     }
 }

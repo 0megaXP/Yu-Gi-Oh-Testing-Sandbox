@@ -174,6 +174,21 @@ private fun EngineLearningShare(vm: AppViewModel) {
         Text("Send my replays to the engine's learning", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
         androidx.compose.material3.Switch(checked = on, onCheckedChange = { on = it; share.enabled = it })
     }
+    if (vm.canLearn) {
+        var duels by remember { mutableStateOf(share.shareDuels) }
+        androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Learn from my duels against the bot", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "When a duel you played in the simulator ends, the engine judges your moves (about half a minute, in the " +
+                        "background) and sends them with the duel's positions: the nightly bots start games from them and learn " +
+                        "from your good plays. The bot's moves are left out.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            androidx.compose.material3.Switch(enabled = on, checked = duels, onCheckedChange = { duels = it; share.shareDuels = it })
+        }
+    }
     OutlinedTextField(
         value = token, onValueChange = { token = it }, singleLine = true, label = { Text("GitHub token") },
         visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),

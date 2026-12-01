@@ -58,6 +58,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
@@ -225,6 +226,9 @@ internal fun DuelBoardScreen(
     val reveal = d.human < 0 && d.setup.reveal
     var pile by remember { mutableStateOf<Pair<String, List<DuelCard>>?>(null) }
     var showLog by remember { mutableStateOf(false) }
+    // phone: the chain panel opened or closed by the person (null: open only when they answer it)
+    var chainOpen by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(d.state?.chain.isNullOrEmpty()) { if (d.state?.chain.isNullOrEmpty()) chainOpen = null }
     val spots = remember { BoardSpots() }
     val colors = playerColors(d.bottom)
     // Places with a card still flying in: they keep their old look until it lands.
@@ -279,17 +283,22 @@ internal fun DuelBoardScreen(
                     ) { board(slot, hand) }
                 }
                 // A wider side panel on a big window, so log lines wrap less.
-                Column(Modifier.width(if (bigWindow) 460.dp else 380.dp).fillMaxHeight().padding(end = 12.dp, bottom = 12.dp)) {
+                BoxWithConstraints(Modifier.width(if (bigWindow) 460.dp else 380.dp).fillMaxHeight().padding(end = 12.dp, bottom = 12.dp)) {
+                // the log keeps most of the height: the panel under it (chain, choices, the bot's status)
+                // scrolls inside its share instead of pushing the log up
+                val panelMax = (maxHeight * 0.4f).coerceAtLeast(220.dp)
+                Column(Modifier.fillMaxSize()) {
                     LogPanel(d.log, d.names, colors, open = true, onToggle = {}, fill = true, modifier = Modifier.weight(1f), tabs = logTabs)
                     Spacer(Modifier.height(8.dp))
                     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 3.dp, shape = RoundedCornerShape(12.dp)) {
-                        Column(Modifier.heightIn(max = 640.dp).verticalScroll(rememberScrollState())) {
+                        Column(Modifier.heightIn(max = panelMax).verticalScroll(rememberScrollState())) {
                             if (s.chain.isNotEmpty()) Box(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp)) {
                                 ChainPanel(s, vm, colors, d.bottom, canSee, onOpen)
                             }
                             if (controls != null) Column(Modifier.fillMaxWidth().padding(12.dp)) { controls(s) } else BottomPanel(d, s, vm)
                         }
                     }
+                }
                 }
             }
         } else {
@@ -302,8 +311,25 @@ internal fun DuelBoardScreen(
             // Bottom panel: game over, the person's decision, or what the bot is doing.
             Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 3.dp) {
                 Column {
-                    if (s.chain.isNotEmpty()) Box(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, top = 10.dp)) {
-                        ChainPanel(s, vm, colors, d.bottom, canSee, onOpen)
+                    if (s.chain.isNotEmpty()) {
+                        // one line ("Chain · 3 links") that opens on a tap; open by itself when it's
+                        // the person who answers the chain
+                        val mine = s.decision?.player == d.human && d.human >= 0
+                        val open = chainOpen ?: mine
+                        Row(
+                            Modifier.fillMaxWidth().clickable { chainOpen = !open }.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Chain · ${s.chain.size} link${if (s.chain.size == 1) "" else "s"}" +
+                                    (s.chain.lastOrNull()?.let { " · ${it.name}" } ?: ""),
+                                fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                            )
+                            Text(if (open) "Hide" else "Show", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+                        }
+                        if (open) Box(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
+                            ChainPanel(s, vm, colors, d.bottom, canSee, onOpen)
+                        }
                     }
                     if (controls != null) Column(Modifier.fillMaxWidth().padding(12.dp)) { controls(s) } else BottomPanel(d, s, vm)
                 }
@@ -757,24 +783,29 @@ private fun DecisionPanel(vm: AppViewModel, d: DuelDecision, onChoose: (Int) -> 
     }
 }
 
+/**
+ * What the bot is doing, in one line of fixed height: the panel under the log never grows while
+ * the bots play (the moves themselves are in the log).
+ */
 @Composable
 private fun BotStatus(d: DuelUi, player: Int, vm: AppViewModel) {
     val name = d.names.getOrElse(player) { "Bot" }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            when {
-                d.thinking -> "$name is thinking…"
-                d.paused -> "Paused — tap ▶ to continue or ⏭ for one move"
-                else -> "$name to move"
-            },
-            modifier = Modifier.weight(1f),
-        )
-        if (d.thinking) TextButton(onClick = { vm.hurryBot() }) { Text("Hurry") }
-    }
-    if (d.thinking) LinearProgressIndicator(Modifier.fillMaxWidth())
-    d.state?.lastMove?.takeIf { it.isNotBlank() }?.let {
-        Text("Last move: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 2, overflow = TextOverflow.Ellipsis)
+    Column(Modifier.fillMaxWidth().height(44.dp)) {
+        Row(Modifier.fillMaxWidth().weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                when {
+                    d.thinking -> "$name is thinking…"
+                    d.paused -> "Paused — tap ▶ to continue or ⏭ for one move"
+                    else -> "$name to move"
+                },
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+            )
+            // the button keeps its place (invisible when there is nothing to hurry)
+            TextButton(onClick = { vm.hurryBot() }, enabled = d.thinking, modifier = Modifier.alpha(if (d.thinking) 1f else 0f)) { Text("Hurry") }
+        }
+        Box(Modifier.fillMaxWidth().height(3.dp)) {
+            if (d.thinking) LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
     }
 }
 

@@ -12,6 +12,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -80,7 +81,15 @@ private val PHASE_STEPS = listOf(
  * the six phases with the current one lit (the ones already past dimmed).
  */
 @Composable
-internal fun PhaseBar(s: DuelState, names: List<String>, colors: PlayerColors, human: Int, modifier: Modifier = Modifier) {
+internal fun PhaseBar(
+    s: DuelState,
+    names: List<String>,
+    colors: PlayerColors,
+    human: Int,
+    modifier: Modifier = Modifier,
+    /** The phases the person can move to now ("battle", "main2", "end"): their boxes glow and a click moves there. */
+    phases: Map<String, () -> Unit> = emptyMap(),
+) {
     val color = colors.of(s.turnPlayer)
     val current = PHASE_STEPS.indexOfFirst { it.first == s.phase }
     val who = when {
@@ -108,9 +117,12 @@ internal fun PhaseBar(s: DuelState, names: List<String>, colors: PlayerColors, h
                 val on = i == current
                 val past = current >= 0 && i < current
                 val bg by animateColorAsState(if (on) color else Color.Transparent, tween(250))
+                val go = phases[when (short) { "BP" -> "battle"; "M2" -> "main2"; "EP" -> "end"; else -> "" }]
                 Box(
                     Modifier.width(30.dp).height(22.dp).clip(RoundedCornerShape(6.dp)).background(bg)
-                        .border(1.dp, if (on) color else color.copy(alpha = if (past) 0.25f else 0.45f), RoundedCornerShape(6.dp)),
+                        .border(1.dp, if (on) color else color.copy(alpha = if (past) 0.25f else 0.45f), RoundedCornerShape(6.dp))
+                        .glow(if (go != null) GLOW_ACT else null, false)
+                        .then(if (go != null) Modifier.clickable(onClick = go) else Modifier),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -378,4 +390,4 @@ internal fun PickEffect(fx: PickFx, origin: Offset, color: Color, onDone: () -> 
     TargetRing(r, origin, color, 0, strength.coerceIn(0f, 1f))
 }
 
-internal const val PICK_MS = 1100
+internal val PICK_MS: Int get() = (1100 * DuelAnim.scale).toInt()

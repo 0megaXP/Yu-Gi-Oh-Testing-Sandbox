@@ -21,7 +21,12 @@ data class DuelSetup(
     val delayMs: Long = 900,
     /** Bot vs bot: show both hands and set cards. */
     val reveal: Boolean = true,
+    /** How long the board's animations take: 1 normal, 1.5 slow, 0.5 fast (bot-vs-bot "Fast" skips the slower effects). */
+    val animSpeed: Float = 1f,
 )
+
+/** Animation speeds for [DuelSetup.animSpeed]. */
+enum class AnimSpeed(val label: String, val factor: Float) { SLOW("Slow", 1.5f), NORMAL("Normal", 1f), FAST("Fast", 0.5f) }
 
 /** One log line and the player it's about (engine index 0/1, or -1 for nobody). */
 data class LogEntry(val player: Int, val text: String)
@@ -46,6 +51,8 @@ data class DuelUi(
     val activations: List<DuelActivation> = emptyList(),
     /** Cards targeted or picked by effects in the latest update, for the target effect. */
     val picks: List<com.ygoengine.DuelPick> = emptyList(),
+    /** Attacks declared in the latest update, for the attack animation. */
+    val attacks: List<com.ygoengine.DuelAttack> = emptyList(),
     /** Goes up with every update that has moves, activations or picks, so the board knows to animate them. */
     val moveBatch: Int = 0,
     /** For saving the duel as a replay: the engine's setup (null with an engine that can't) and every answer so far. */

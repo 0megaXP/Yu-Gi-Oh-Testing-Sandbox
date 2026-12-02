@@ -732,7 +732,8 @@ class AppViewModel : ViewModel() {
                 moves = s.moves,
                 activations = s.activations,
                 picks = s.picks,
-                moveBatch = if (s.moves.isEmpty() && s.activations.isEmpty() && s.picks.isEmpty()) d.moveBatch else d.moveBatch + 1,
+                attacks = s.attacks,
+                moveBatch = if (s.moves.isEmpty() && s.activations.isEmpty() && s.picks.isEmpty() && s.attacks.isEmpty()) d.moveBatch else d.moveBatch + 1,
             )
         }
     }

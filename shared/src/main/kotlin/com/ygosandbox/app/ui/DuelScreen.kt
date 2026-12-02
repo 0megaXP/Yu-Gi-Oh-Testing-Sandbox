@@ -183,6 +183,12 @@ private fun DuelSetupScreen(ui: UiState, vm: AppViewModel) {
                 onValueChange = { v -> vm.updateDuelSetup { it.copy(delayMs = (v / 100).toLong() * 100) } },
                 valueRange = 0f..3000f,
             )
+            Text("Animations", style = MaterialTheme.typography.labelMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.ygosandbox.app.play.AnimSpeed.entries.forEach { a ->
+                    FilterChip(setup.animSpeed == a.factor, { vm.updateDuelSetup { it.copy(animSpeed = a.factor) } }, { Text(a.label) })
+                }
+            }
             if (!human) Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Show both hands and set cards", modifier = Modifier.weight(1f))
                 Switch(setup.reveal, { on -> vm.updateDuelSetup { it.copy(reveal = on) } })
@@ -224,8 +230,30 @@ internal fun DuelBoardScreen(
     val s = d.state
     val top = 1 - d.bottom
     val reveal = d.human < 0 && d.setup.reveal
-    var pile by remember { mutableStateOf<Pair<String, List<DuelCard>>?>(null) }
     var showLog by remember { mutableStateOf(false) }
+    // The person's decision on the board: glowing cards, icons over them, picking, zones (DuelPlay.kt).
+    val play = remember { BoardPlay() }
+    DuelAnim.scale = d.setup.animSpeed
+    val decision = s?.decision
+    val ctx = remember(decision, controls == null, d.human) {
+        if (controls == null && d.human >= 0 && s != null && !s.ended && decision != null && decision.player == d.human) PlayCtx(decision) else null
+    }
+    val input = BoardInput(ctx, play) { vm.chooseDuelOption(it) }
+    LaunchedEffect(decision) {
+        play.focus = null
+        play.effectsOf = null
+        // the attacker's arrow stays while its target is picked
+        if (ctx == null || (ctx.mode != PlayCtx.Mode.PICK && ctx.mode != PlayCtx.Mode.LIST)) play.attacker = null
+        val pickOpen = play.openPile == "pick"
+        when {
+            // a selection whose cards are all off the board (the Deck, a GY): its list opens by itself
+            ctx?.mode == PlayCtx.Mode.PICK && ctx.pickKeys.keys.all { pileOf(it) != null } -> play.openPile = "pick"
+            pickOpen && ctx?.mode != PlayCtx.Mode.PICK -> play.openPile = null
+            !pickOpen && play.openPile != null && ctx != null && ctx.livePiles().isEmpty() && ctx.mode != PlayCtx.Mode.ACT -> play.openPile = null
+        }
+    }
+    var overlayOrigin by remember { mutableStateOf(Offset.Zero) }
+    var boardOrigin by remember { mutableStateOf(Offset.Zero) }
     // phone: the chain panel opened or closed by the person (null: open only when they answer it)
     var chainOpen by remember { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(d.state?.chain.isNullOrEmpty()) { if (d.state?.chain.isNullOrEmpty()) chainOpen = null }
@@ -236,7 +264,7 @@ internal fun DuelBoardScreen(
     // Whose hidden cards the viewer may look at.
     val canSee: (Int) -> Boolean = { p -> reveal || p == d.human }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize().rootOrigin { boardOrigin = it }.trackPointer(play) { boardOrigin }) {
     // Board on the left, log and panels on the right whenever the window is landscape and wide
     // enough for both (a computer window that isn't maximised, a tablet, a phone turned sideways);
     // otherwise everything in one column under the board.
@@ -267,11 +295,14 @@ internal fun DuelBoardScreen(
 
         val board: @Composable (slot: Dp, hand: Int) -> Unit = { slot, hand ->
             PlayerBar(d.names[top], s.players[top], colors.of(top), active = s.turnPlayer == top)
-            HandRow(vm, s.players[top].hand, top, spots, pending, faceUp = reveal, onOpen, hand, upsideDown = true)
-            PhaseBar(s, d.names, colors, d.human, Modifier.padding(vertical = 4.dp))
-            Mat(vm, s, d.bottom, spots, pending, reveal, onOpen, onPile = { t, l -> pile = t to l }, names = d.names, maxSlot = slot)
+            HandRow(vm, s.players[top].hand, top, spots, pending, faceUp = reveal, onOpen, hand, upsideDown = true, input = input)
+            PhaseBar(
+                s, d.names, colors, d.human, Modifier.padding(vertical = 4.dp),
+                phases = ctx?.phases?.mapValues { (_, i) -> { vm.chooseDuelOption(i) } } ?: emptyMap(),
+            )
+            Mat(vm, s, d.bottom, spots, pending, reveal, onOpen, input = input, human = d.human, maxSlot = slot)
             Spacer(Modifier.height(4.dp))
-            HandRow(vm, s.players[d.bottom].hand, d.bottom, spots, pending, faceUp = d.human >= 0 || reveal, onOpen, hand)
+            HandRow(vm, s.players[d.bottom].hand, d.bottom, spots, pending, faceUp = d.human >= 0 || reveal, onOpen, hand, input = input)
             PlayerBar(d.names[d.bottom], s.players[d.bottom], colors.of(d.bottom), active = s.turnPlayer == d.bottom)
         }
         if (wide) {
@@ -292,6 +323,8 @@ internal fun DuelBoardScreen(
                 // scrolls inside its share instead of pushing the log up
                 val panelMax = (maxHeight * 0.4f).coerceAtLeast(220.dp)
                 Column(Modifier.fillMaxSize()) {
+                    // the card under the pointer, large, with its text (as YGO Omega's card panel)
+                    if (maxHeight >= 560.dp) CardPreview(vm, play.preview, Modifier.padding(top = 6.dp))
                     LogPanel(d.log, d.names, colors, open = true, onToggle = {}, fill = true, modifier = Modifier.weight(1f), tabs = logTabs)
                     Spacer(Modifier.height(8.dp))
                     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 3.dp, shape = RoundedCornerShape(12.dp)) {
@@ -299,7 +332,7 @@ internal fun DuelBoardScreen(
                             if (s.chain.isNotEmpty()) Box(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp)) {
                                 ChainPanel(s, vm, colors, d.bottom, canSee, onOpen)
                             }
-                            if (controls != null) Column(Modifier.fillMaxWidth().padding(12.dp)) { controls(s) } else BottomPanel(d, s, vm)
+                            if (controls != null) Column(Modifier.fillMaxWidth().padding(12.dp)) { controls(s) } else BottomPanel(d, s, vm, input, onOpen)
                         }
                     }
                 }
@@ -335,7 +368,7 @@ internal fun DuelBoardScreen(
                             ChainPanel(s, vm, colors, d.bottom, canSee, onOpen)
                         }
                     }
-                    if (controls != null) Column(Modifier.fillMaxWidth().padding(12.dp)) { controls(s) } else BottomPanel(d, s, vm)
+                    if (controls != null) Column(Modifier.fillMaxWidth().padding(12.dp)) { controls(s) } else BottomPanel(d, s, vm, input, onOpen)
                 }
             }
         }
@@ -343,40 +376,25 @@ internal fun DuelBoardScreen(
     // The chain on the board (badges, target rings, arrows), then cards flying between zones above it.
     if (s != null) ChainOverlay(s, spots, colors)
     MoveOverlay(d, vm, spots, pending, colors, canSee = canSee)
+    // The person's icons over the card they point at, and the arrow of an attack being aimed.
+    Box(Modifier.fillMaxSize().rootOrigin { overlayOrigin = it }) {
+        AttackArrow(input, spots, overlayOrigin, colors.of(d.human.coerceAtLeast(0)))
+        ActionIcons(input, spots, overlayOrigin, d.bottom)
+    }
+    HoverCloser(play)
     }
 
-    pile?.let { (title, cards) ->
-        AlertDialog(
-            onDismissRequest = { pile = null },
-            title = { Text("$title (${cards.size})") },
-            text = {
-                if (cards.isEmpty()) Text("Empty")
-                else LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                    itemsIndexed(cards) { i, c ->
-                        Row(
-                            Modifier.fillMaxWidth().clickable { onOpen(cards.map { it.code }, i) }.padding(vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            CardThumbnail(vm, c.code, width = 30)
-                            Spacer(Modifier.width(8.dp))
-                            Text(c.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { pile = null }) { Text("Close") } },
-        )
-    }
+    if (s != null) PileDialog(vm, s, d.human, reveal, input, onOpen)
 }
 
 /** Game over, the person's decision, or what the bot is doing. */
 @Composable
-private fun BottomPanel(d: DuelUi, s: DuelState, vm: AppViewModel) {
+private fun BottomPanel(d: DuelUi, s: DuelState, vm: AppViewModel, input: BoardInput, onOpen: (List<Long>, Int) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val decision = s.decision
         when {
             s.ended -> GameOver(d, s, vm)
-            decision != null && decision.player == d.human -> DecisionPanel(vm, decision) { vm.chooseDuelOption(it) }
+            decision != null && decision.player == d.human && input.ctx != null -> PlayPanel(vm, s, d.human, input, onOpen)
             decision != null -> BotStatus(d, decision.player, vm)
             else -> Text("…")
         }
@@ -405,9 +423,51 @@ private fun PlayerBar(name: String, p: PlayerState, color: Color, active: Boolea
             name, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, maxLines = 1,
             overflow = TextOverflow.Ellipsis, color = color, modifier = Modifier.weight(1f),
         )
+        LifePoints(p.lp)
+    }
+}
+
+/**
+ * Life points that count down (or up) to their new value, with the change rising from them in
+ * red (damage, a cost) or green (gained).
+ */
+@Composable
+private fun LifePoints(lp: Int) {
+    val shown by androidx.compose.animation.core.animateIntAsState(lp, tween((900 * DuelAnim.scale).toInt()), label = "lp")
+    var last by remember { mutableStateOf(lp) }
+    var change by remember { mutableStateOf<Pair<Int, Long>?>(null) }
+    LaunchedEffect(lp) {
+        val delta = lp - last
+        last = lp
+        if (delta != 0) {
+            val id = System.nanoTime()
+            change = delta to id
+            delay((1400 * DuelAnim.scale).toLong())
+            if (change?.second == id) change = null
+        }
+    }
+    // (the change beside the points: the bar clips anything rising out of it)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        change?.let { (delta, id) ->
+            key(id) {
+                val t = remember { Animatable(0f) }
+                LaunchedEffect(id) { t.animateTo(1f, tween((1300 * DuelAnim.scale).toInt())) }
+                Text(
+                    (if (delta > 0) "+" else "") + delta, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp,
+                    color = if (delta < 0) Color(0xFFE53935) else Color(0xFF43A047),
+                    modifier = Modifier.graphicsLayer {
+                        val pop = 1f + 0.4f * (1f - (t.value * 4f).coerceAtMost(1f))
+                        scaleX = pop
+                        scaleY = pop
+                        alpha = 1f - t.value * t.value
+                        translationX = -12.dp.toPx() * t.value
+                    },
+                )
+            }
+        }
         Text(
-            "LP ${p.lp}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
-            color = if (p.lp <= 2000) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+            "LP $shown", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+            color = if (lp <= 2000) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
         )
     }
 }
@@ -424,17 +484,34 @@ private fun HandRow(
     cardWidth: Int = 42,
     /** The top player's cards face their own side of the table. */
     upsideDown: Boolean = false,
+    input: BoardInput? = null,
 ) {
     LazyRow(
-        modifier = Modifier.fillMaxWidth().heightIn(min = (cardWidth / 0.686f + 4).dp).then(spots.at("hand/$player")),
+        modifier = Modifier.fillMaxWidth().heightIn(min = (cardWidth / 0.686f + 10).dp).then(spots.at("hand/$player")),
         horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-        contentPadding = PaddingValues(vertical = 2.dp),
+        contentPadding = PaddingValues(vertical = 4.dp, horizontal = 4.dp),
     ) {
         itemsIndexed(hand) { i, c ->
             val key = "hc/$player/$i"
+            val look = input?.look(key)
+            val details = { if (faceUp) onOpen(hand.map { it.code }, i) }
             // A card still flying into the hand keeps its space but isn't drawn yet.
-            Box(spots.at(key).graphicsLayer { alpha = if (pending.has(key)) 0f else 1f; rotationZ = if (upsideDown) 180f else 0f }) {
-                if (faceUp) CardThumbnail(vm, c.code, width = cardWidth) { onOpen(hand.map { it.code }, i) }
+            Box(
+                spots.at(key).graphicsLayer {
+                    alpha = if (pending.has(key)) 0f else 1f
+                    rotationZ = if (upsideDown) 180f else 0f
+                    // a card that can be played rises a little, as in a hand held up
+                    translationY = if (look?.color != null) -4.dp.toPx() else 0f
+                }
+                    .glow(look?.color, look?.picked == true)
+                    .playable(
+                        onClick = { look?.onClick?.invoke() ?: details() },
+                        onDetails = details,
+                        onHover = input?.let { inp -> { inside: Boolean -> inp.hover(key, if (faceUp) c.code else 0L, inside) } },
+                    )
+                    .padding(1.dp),
+            ) {
+                if (faceUp) CardThumbnail(vm, c.code, width = cardWidth)
                 else CardBack(cardWidth.dp)
             }
         }
@@ -464,8 +541,9 @@ private fun Mat(
     pending: Pending,
     reveal: Boolean,
     onOpen: (List<Long>, Int) -> Unit,
-    onPile: (String, List<DuelCard>) -> Unit,
-    names: List<String>,
+    input: BoardInput,
+    /** The person playing (-1: none): they see their own face-down cards. */
+    human: Int = -1,
     maxSlot: Dp = 58.dp,
 ) {
     val top = 1 - bottom
@@ -474,7 +552,7 @@ private fun Mat(
         val gap = MAT_GAP
         val slot = ((maxWidth - gap * 6) / 7).coerceAtMost(maxSlot)
         spots.slotWidth = slot
-        val ctx = MatCtx(vm, s, spots, pending, reveal, slot, onOpen, onPile, names, bottom)
+        val ctx = MatCtx(vm, s, spots, pending, reveal, slot, onOpen, input, bottom, human)
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gap), horizontalAlignment = Alignment.CenterHorizontally) {
             // Top player, seen from across the table.
             MatRow(gap) {
@@ -530,11 +608,16 @@ private class MatCtx(
     val reveal: Boolean,
     val slot: Dp,
     val onOpen: (List<Long>, Int) -> Unit,
-    val onPile: (String, List<DuelCard>) -> Unit,
-    val names: List<String>,
+    /** The person's decision: glow, clicks and hovering on cards and zones. */
+    val input: BoardInput,
     /** The player at the bottom; the other one's cards are turned to face their side. */
     val bottom: Int,
+    /** The person playing (-1: none): they see their own face-down cards. */
+    val human: Int = -1,
 ) {
+    /** Whether the viewer may see a face-down card of [player]'s. */
+    private fun canSee(player: Int, c: ZoneCard?): Boolean = c != null && (!c.faceDown || reveal || player == human)
+
     fun card(player: Int, kind: Char, seq: Int): ZoneCard? {
         val p = s.players[player]
         return if (kind == 'm') p.monsters.getOrNull(seq)
@@ -546,7 +629,8 @@ private class MatCtx(
     fun Zone(player: Int, kind: Char, seq: Int, label: String? = null, faceUpOnly: Boolean = true) {
         val key = "$kind/$player/$seq"
         val c = if (pending.has(key)) null else card(player, kind, seq)
-        ZoneSlot(vm, c, slot, reveal, label, spots.at(key), onOpen, upsideDown = player != bottom)
+        ZoneSlot(vm, c, slot, reveal || player == human, label, spots.at(key), onOpen, upsideDown = player != bottom,
+            look = input.look(key), onHover = { inside -> input.hover(key, if (canSee(player, c)) c?.code ?: 0L else 0L, inside) })
     }
 
     @Composable
@@ -561,7 +645,15 @@ private class MatCtx(
             keys.any { pending.has(it) } -> null
             else -> mineCard ?: s.players[top].monsters.getOrNull(theirs)
         }
-        ZoneSlot(vm, c, slot, reveal, "EMZ", spots.at(*keys), onOpen, upsideDown = c != null && mineCard == null)
+        // the key of the card shown (or of the zone a choice offers, when empty)
+        val key = when {
+            mineCard != null -> keys[0]
+            c != null -> keys[1]
+            else -> keys.firstOrNull { input.look(it).onClick != null } ?: keys[0]
+        }
+        val owner = if (key == keys[0]) bottom else top
+        ZoneSlot(vm, c, slot, reveal || owner == human, "EMZ", spots.at(*keys), onOpen, upsideDown = c != null && mineCard == null,
+            look = input.look(key), onHover = { inside -> input.hover(key, if (canSee(owner, c)) c?.code ?: 0L else 0L, inside) })
     }
 
     @Composable
@@ -580,10 +672,17 @@ private class MatCtx(
         val count = (total - waiting).coerceAtLeast(0)
         val visible = cards.dropLast(waiting.coerceAtMost(cards.size))
         val topCard = if (kind == PileKind.GY || kind == PileKind.BANISHED) visible.lastOrNull() else null
+        // a pile with cards that can act or be picked now glows; a click opens its cards
+        val live = input.ctx?.livePiles()?.containsKey(key) == true
         Box(
             spots.at(key).width(slot).aspectRatio(0.73f)
                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
-                .clickable(enabled = kind != PileKind.DECK) { onPile("${names[player]} · ${kind.label}", visible.reversed()) },
+                .glow(if (live) GLOW_ACT else null, false)
+                .playable(
+                    onClick = { if (kind != PileKind.DECK || live) input.openPile(key) },
+                    onDetails = { if (kind != PileKind.DECK) input.openPile(key) },
+                    onHover = { inside -> if (inside && topCard != null) input.play.preview = topCard.code },
+                ),
             contentAlignment = Alignment.Center,
         ) {
             when {
@@ -630,10 +729,17 @@ private fun ZoneSlot(
     onOpen: (List<Long>, Int) -> Unit,
     /** The top player's card: turned to face their side of the table (like a real duel). */
     upsideDown: Boolean = false,
+    /** The person's decision here: glow, and what a click does. */
+    look: SlotLook? = null,
+    onHover: ((Boolean) -> Unit)? = null,
 ) {
+    val canSeeCard = c != null && (!c.faceDown || reveal)
+    val details = { if (c != null && canSeeCard) onOpen(listOf(c.code), 0) }
     Box(
         spot.width(slot).aspectRatio(0.73f)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (label != null) 0.45f else 0.8f), RoundedCornerShape(4.dp)),
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (label != null) 0.45f else 0.8f), RoundedCornerShape(4.dp))
+            .glow(look?.color, look?.picked == true)
+            .playable(onClick = { look?.onClick?.invoke() ?: details() }, onDetails = details, onHover = onHover),
         contentAlignment = Alignment.Center,
     ) {
         if (c == null) {
@@ -649,8 +755,7 @@ private fun ZoneSlot(
                     contentDescription = c.name,
                     contentScale = ContentScale.Crop,
                     alpha = if (c.faceDown) 0.55f else 1f,
-                    modifier = Modifier.width(slot - 10.dp).aspectRatio(0.686f).clip(RoundedCornerShape(2.dp))
-                        .clickable { onOpen(listOf(c.code), 0) },
+                    modifier = Modifier.width(slot - 10.dp).aspectRatio(0.686f).clip(RoundedCornerShape(2.dp)),
                 )
             } else {
                 CardBack(slot - 10.dp)
@@ -764,29 +869,6 @@ private fun LogLine(entry: LogEntry, colors: PlayerColors) {
     }
 }
 
-@Composable
-private fun DecisionPanel(vm: AppViewModel, d: DuelDecision, onChoose: (Int) -> Unit) {
-    Text(d.prompt, fontWeight = FontWeight.SemiBold)
-    LazyColumn(Modifier.heightIn(max = 260.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        itemsIndexed(d.options) { i, o ->
-            val passive = o.kind in setOf("pass", "no", "end", "main2")
-            Surface(
-                color = if (passive) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.primaryContainer,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth().clickable { onChoose(i) },
-            ) {
-                Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (o.code != 0L) {
-                        CardThumbnail(vm, o.code, width = 28)
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(o.label, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        }
-    }
-}
-
 /**
  * What the bot is doing, in one line of fixed height: the panel under the log never grows while
  * the bots play (the moves themselves are in the log).
@@ -845,7 +927,7 @@ private fun playerColors(bottom: Int): PlayerColors =
 // ---------------- Card movement animation ----------------
 
 /** Key of a place on the board, as used by [BoardSpots] and [Pending]; null for Xyz materials. */
-private fun placeKey(p: DuelPlace): String? {
+internal fun placeKey(p: DuelPlace): String? {
     val loc = p.location
     return when {
         loc and DuelPlace.MATERIAL != 0 -> null
@@ -872,6 +954,9 @@ class BoardSpots {
         val r = c.boundsInRoot()
         keys.forEach { rects[it] = r }
     }
+
+    /** Where the element remembered under [key] is (null when not laid out). */
+    fun rect(key: String): Rect? = rects[key]?.takeIf { it.width > 0f }
 
     /** An area remembered under [key] ("mat": the whole field). */
     fun area(key: String): Rect? = rects[key]?.takeIf { it.width > 0f }
@@ -956,6 +1041,9 @@ private fun MoveOverlay(
     val flights = remember { mutableStateListOf<Flight>() }
     val effects = remember { mutableStateListOf<ActivationFx>() }
     val pickFx = remember { mutableStateListOf<PickFx>() }
+    val landFx = remember { mutableStateListOf<LandFx>() }
+    val breakFx = remember { mutableStateListOf<BreakFx>() }
+    val attackFx = remember { mutableStateListOf<AttackFx>() }
     // Activations still showing from the previous update: new ones wait for them instead of cutting them off.
     var busyUntil by remember { mutableStateOf(0L) }
     var origin by remember { mutableStateOf(Offset.Zero) }
@@ -983,8 +1071,21 @@ private fun MoveOverlay(
             pickFx += PickFx(nextId++, spots.find(p.place), player, wait + start, p.target)
             picksEnd = maxOf(picksEnd, start + PICK_MS)
         }
+        // Attacks: one after the other, after the update's activations.
+        var attacksEnd = 0L
+        d.attacks.takeLast(4).forEachIndexed { k, a ->
+            val from = spots.find(a.from) ?: return@forEachIndexed
+            val target = a.to?.let { spots.find(it) }
+            val opp = 1 - a.from.player
+            val to = target ?: spots.area("hand/$opp") ?: return@forEachIndexed
+            val start = (times.activations.maxOfOrNull { it.second + ACTIVATION_MS } ?: 0L) + k * ATTACK_MS.toLong()
+            val code = d.state?.players?.getOrNull(a.from.player)?.monsters?.getOrNull(a.from.sequence)?.code ?: 0L
+            if (code != 0L) attackFx += AttackFx(nextId++, code, from, to, a.to == null, colors.of(a.from.player), wait + start,
+                upsideDown = a.from.player != d.bottom)
+            attacksEnd = maxOf(attacksEnd, start + ATTACK_MS)
+        }
         // Tell the duel when this update's animations are over, so the next bot move waits for them.
-        val end = wait + maxOf(times.endMs, picksEnd) + PRELOAD_SLACK_MS
+        val end = wait + maxOf(times.endMs, picksEnd, attacksEnd) + PRELOAD_SLACK_MS
         busyUntil = now + wait + (times.activations.maxOfOrNull { it.second + ACTIVATION_MS } ?: 0L)
         vm.duelAnimationsUntil = now + end
         plan(d.moves).forEachIndexed { i, p ->
@@ -996,6 +1097,21 @@ private fun MoveOverlay(
             }
             flights += Flight(nextId++, p.move.code, hidden(p.move, canSee), from, to, wait + times.moveStarts[i], p.waitKey,
                 fromAngle = placeAngle(p.move.from, d.bottom), toAngle = placeAngle(p.move.to, d.bottom))
+            val field = DuelPlace.MONSTER_ZONE or DuelPlace.SPELL_ZONE
+            // a card leaving the field for the GY or banishment breaks apart where it was
+            if (p.move.from.location and field != 0 && p.move.to.location and (DuelPlace.GRAVEYARD or DuelPlace.BANISHED) != 0)
+                breakFx += BreakFx(nextId++, from, wait + times.moveStarts[i])
+            // a monster arriving: Summoned (from the hand), Special Summoned (from anywhere else) or Set
+            if (p.move.to.location and DuelPlace.MONSTER_ZONE != 0 && p.move.from.location and field == 0) {
+                val kind = when {
+                    p.move.to.faceDown -> LandKind.SET
+                    p.move.from.location and DuelPlace.HAND != 0 -> LandKind.SUMMON
+                    else -> LandKind.SPECIAL
+                }
+                landFx += LandFx(nextId++, to, kind, colors.of(p.move.to.player), wait + times.moveStarts[i] + FLIGHT_MS)
+            } else if (p.move.to.location and DuelPlace.SPELL_ZONE != 0 && p.move.to.faceDown && p.move.from.location and field == 0) {
+                landFx += LandFx(nextId++, to, LandKind.SET, colors.of(p.move.to.player), wait + times.moveStarts[i] + FLIGHT_MS)
+            }
         }
     }
     val width = spots.slotWidth - 8.dp
@@ -1014,6 +1130,9 @@ private fun MoveOverlay(
         effects.toList().forEach { fx ->
             key(fx.id) { ActivationEffect(fx, origin, colors.of(fx.player), vm, spots.area("mat")) { effects.remove(fx) } }
         }
+        breakFx.toList().forEach { fx -> key(fx.id) { BreakEffect(fx, origin) { breakFx.remove(fx) } } }
+        landFx.toList().forEach { fx -> key(fx.id) { LandEffect(fx, origin) { landFx.remove(fx) } } }
+        attackFx.toList().forEach { fx -> key(fx.id) { AttackEffect(fx, origin, width, vm) { attackFx.remove(fx) } } }
     }
 }
 
@@ -1068,8 +1187,8 @@ private fun timeline(moves: List<DuelMove>, activations: List<DuelActivation>): 
 private const val MAX_ACTIVATIONS = 6
 /** Extra time an activation may wait for its card picture to download. */
 private const val PRELOAD_SLACK_MS = 600L
-private const val ACTIVATION_MS = 950
-private const val ACTIVATION_GAP_MS = 650L
+private val ACTIVATION_MS: Int get() = (950 * DuelAnim.scale).toInt()
+private val ACTIVATION_GAP_MS: Long get() = (650 * DuelAnim.scale).toLong()
 
 /**
  * An activation: the card's spot pulses with a ring in the player's colour, and the card pops up
@@ -1120,6 +1239,8 @@ private fun ActivationEffect(fx: ActivationFx, origin: Offset, color: Color, vm:
         )
     }
 
+    // Fast animations: the ring only.
+    if (DuelAnim.fast) return
     // The card itself, shown large in the middle of the field (not of the window, which on a
     // desktop also holds the log panel): pops in, holds, fades out.
     val appear = (t / 0.2f).coerceIn(0f, 1f)
@@ -1177,8 +1298,8 @@ private fun ActivationEffect(fx: ActivationFx, origin: Offset, color: Color, vm:
 }
 
 private const val MAX_FLIGHTS = 12
-private const val STAGGER_MS = 110L
-private const val FLIGHT_MS = 480
+private val STAGGER_MS: Long get() = (110 * DuelAnim.scale).toLong()
+internal val FLIGHT_MS: Int get() = (480 * DuelAnim.scale).toInt()
 
 /**
  * Whether the moving card should be shown face-down: it lands face-down where the viewer can't

@@ -322,9 +322,10 @@ internal fun DuelBoardScreen(
                 // the log keeps most of the height: the panel under it (chain, choices, the bot's status)
                 // scrolls inside its share instead of pushing the log up
                 val panelMax = (maxHeight * 0.4f).coerceAtLeast(220.dp)
+                val tall = maxHeight >= 560.dp
                 Column(Modifier.fillMaxSize()) {
                     // the card under the pointer, large, with its text (as YGO Omega's card panel)
-                    if (maxHeight >= 560.dp) CardPreview(vm, play.preview, Modifier.padding(top = 6.dp))
+                    if (tall) CardPreview(vm, play.preview, Modifier.padding(top = 6.dp))
                     LogPanel(d.log, d.names, colors, open = true, onToggle = {}, fill = true, modifier = Modifier.weight(1f), tabs = logTabs)
                     Spacer(Modifier.height(8.dp))
                     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 3.dp, shape = RoundedCornerShape(12.dp)) {

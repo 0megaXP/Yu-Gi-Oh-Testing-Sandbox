@@ -62,6 +62,8 @@ sealed interface Screen {
     data object Learn : Screen
     /** A replay file from outside the app, watched and reviewed by the engine. */
     data object ReplayReview : Screen
+    /** The Teach queue: positions the nightly runs picked, answered one at a time (history/TeachQueue). */
+    data object Teach : Screen
 }
 
 enum class DbStatus { LOADING, MISSING, READY, DOWNLOADING, ERROR }

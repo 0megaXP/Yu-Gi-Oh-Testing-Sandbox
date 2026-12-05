@@ -28,7 +28,6 @@ import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.School
-import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.ViewCarousel
 import androidx.compose.material3.Button
@@ -82,7 +81,7 @@ fun SandboxApp(vm: AppViewModel) {
             // On a wide window (the desktop app) list screens keep a readable width, centred, so
             // their header icons stay next to the content; the duel board and combo trees use it all.
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                val full = (ui.screen == Screen.Duel && ui.duel.active) || ui.screen is Screen.ReplayViewer || ui.screen == Screen.Teach
+                val full = (ui.screen == Screen.Duel && ui.duel.active) || ui.screen is Screen.ReplayViewer
                 val width = if (full) maxWidth else minOf(maxWidth, MAX_CONTENT_WIDTH)
                 CompositionLocalProvider(LocalGridColumns provides gridColumnsFor(width)) {
                 Box(Modifier.width(width).fillMaxHeight()) {
@@ -100,7 +99,6 @@ fun SandboxApp(vm: AppViewModel) {
                     is Screen.ReplayViewer -> ReplayViewerScreen(vm, s.gameId)
                     Screen.Learn -> LearnScreen(ui, vm)
                     Screen.ReplayReview -> ReplayReviewScreen(ui, vm)
-                    Screen.Teach -> TeachScreen(vm)
                 }
                 }
                 }
@@ -175,12 +173,6 @@ private fun MainMenu(ui: UiState, vm: AppViewModel) {
                 badge = { TestBadge() },
                 modifier = m,
             ) { vm.open(Screen.ReplayReview) } },
-            { m -> MenuTile(
-                Icons.Default.QuestionAnswer, "Teach the engine",
-                "Answer the positions where the engine needs your judgement, one at a time",
-                badge = { TestBadge() },
-                modifier = m,
-            ) { vm.open(Screen.Teach) } },
             { m -> MenuTile(
                 Icons.Default.School, "Engine training",
                 ui.learn.runningMode?.let { m -> "${m.title}: running now" }

@@ -399,52 +399,6 @@ object LearningShare {
         runCatching { JSONObject(cache.readText()).optJSONArray("pieces")?.toString() }.getOrNull()
     }
 
-    // ---------------------------------------------------------------- the Teach queue
-
-    /**
-     * The positions to answer in the Teach screen (review-queue.json.gz in ml-data, public, built
-     * by each nightly run: engine/src/teach.h), saved to [cache] (gzip). Fetched at most every 30
-     * minutes unless [force]. Returns the cached file, or null when there's none yet.
-     */
-    suspend fun teachQueue(cache: File, force: Boolean = false): File? = withContext(Dispatchers.IO) {
-        val fresh = !force && cache.isFile && System.currentTimeMillis() - cache.lastModified() < 30 * 60_000L
-        if (!fresh) runCatching {
-            val conn = URL("https://github.com/$REPO/releases/download/$TAG/review-queue.json.gz").openConnection() as HttpURLConnection
-            conn.instanceFollowRedirects = true
-            conn.connectTimeout = 20_000
-            conn.readTimeout = 120_000
-            conn.setRequestProperty("User-Agent", "YGOSandbox")
-            try {
-                if (conn.responseCode in 200..299) {
-                    cache.parentFile?.mkdirs()
-                    val tmp = File(cache.parentFile, cache.name + ".tmp")
-                    conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
-                    com.ygosandbox.app.platform.replaceFile(tmp, cache)
-                }
-            } finally {
-                conn.disconnect()
-            }
-        }
-        cache.takeIf { it.isFile }
-    }
-
-    /**
-     * Filippo's answers to the Teach queue (JSON lines), uploaded as review-answers-*.jsonl.gz to
-     * ml-data: the next nightly run trains on them. Throws when there's no token or the upload fails.
-     */
-    suspend fun sendTeachAnswers(lines: List<String>) {
-        if (lines.isEmpty()) return
-        if (token.isBlank()) throw IllegalStateException("Add a GitHub token in Settings to send answers.")
-        upload(gzip((lines.joinToString("\n") + "\n").toByteArray()), "review-answers")
-    }
-
-    /** Pins decks or kinds of position for the next runs' queues (teach-focus.json in ml-data). */
-    suspend fun sendTeachFocus(decks: List<String>, kinds: List<String>) {
-        if (token.isBlank()) throw IllegalStateException("Add a GitHub token in Settings to pin.")
-        val o = JSONObject().put("decks", JSONArray(decks)).put("src", JSONArray(kinds))
-        replaceIfChanged("teach-focus.json", o.toString(), "teach_focus_hash")
-    }
-
     /** How the uploads went, for Settings. */
     fun followSummary(): String? {
         val n = prefs.getInt(K_UPLOADED, 0)

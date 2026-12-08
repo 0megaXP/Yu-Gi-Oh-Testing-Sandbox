@@ -87,6 +87,12 @@ import com.ygosandbox.app.play.LogEntry
 import com.ygoengine.DuelActivation
 import com.ygoengine.DuelMove
 import com.ygoengine.DuelPlace
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -340,10 +346,52 @@ internal fun DuelBoardScreen(
                 }
             }
         } else {
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
-                board(58.dp, 42)
-                LogPanel(d.log, d.names, colors, showLog, onToggle = { showLog = !showLog }, tabs = logTabs)
-                Spacer(Modifier.height(8.dp))
+            // Phone upright: the whole board on the screen, its size from the height as well as the
+            // width; the log (and the engine's review) in a panel that slides in from the right edge.
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                    // 5 mat rows + 2 hands (0.8 slot wide cards) + the bars and gaps
+                    val slot = minOf((maxHeight - 150.dp) / 9.2f, (maxWidth - 28.dp - MAT_GAP * 6) / 7).coerceIn(28.dp, 72.dp)
+                    val hand = (slot.value * 0.8f).toInt().coerceAtLeast(26)
+                    // (scrolls only on a screen too short for even the smallest board)
+                    Column(Modifier.width(slot * 7 + MAT_GAP * 6 + 16.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
+                        board(slot, hand)
+                    }
+                }
+                // the tab on the right edge
+                Surface(
+                    onClick = { showLog = true },
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp),
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                ) {
+                    Column(Modifier.padding(horizontal = 3.dp, vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(Icons.Default.ChevronLeft, "Duel log", modifier = Modifier.size(18.dp))
+                        "LOG".forEach { Text(it.toString(), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold) }
+                    }
+                }
+                if (showLog) Box(
+                    Modifier.fillMaxSize().background(Color(0x99000000))
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { showLog = false },
+                )
+                AnimatedVisibility(
+                    visible = showLog, modifier = Modifier.align(Alignment.CenterEnd),
+                    enter = slideInHorizontally { it }, exit = slideOutHorizontally { it },
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface, tonalElevation = 6.dp,
+                        shape = RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp),
+                        modifier = Modifier.fillMaxHeight().fillMaxWidth(0.9f),
+                    ) {
+                        Column(Modifier.fillMaxSize().padding(start = 8.dp, end = 8.dp, bottom = 8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Spacer(Modifier.weight(1f))
+                                IconButton(onClick = { showLog = false }) { Icon(Icons.Default.ChevronRight, "Close") }
+                            }
+                            LogPanel(d.log, d.names, colors, open = true, onToggle = {}, fill = true, modifier = Modifier.weight(1f), tabs = logTabs)
+                        }
+                    }
+                }
             }
 
             // Bottom panel: game over, the person's decision, or what the bot is doing.
@@ -946,14 +994,16 @@ internal fun placeKey(p: DuelPlace): String? {
 
 /** Where each zone, pile and hand card is on screen, so moving cards know where to fly. */
 class BoardSpots {
-    private val rects = HashMap<String, Rect>()
+    // (state: the overlays drawn from these places, the chain's numbers and rings, the action
+    // icons, follow their cards when the board moves, a scroll included)
+    private val rects = androidx.compose.runtime.mutableStateMapOf<String, Rect>()
     /** Width of a mat slot, so flying cards are the size of the cards on the field. */
     var slotWidth: Dp = 46.dp
 
     /** Remembers this element's place under [keys] (one element can stand for several places). */
     fun at(vararg keys: String): Modifier = Modifier.onGloballyPositioned { c ->
         val r = c.boundsInRoot()
-        keys.forEach { rects[it] = r }
+        keys.forEach { if (rects[it] != r) rects[it] = r }
     }
 
     /** Where the element remembered under [key] is (null when not laid out). */

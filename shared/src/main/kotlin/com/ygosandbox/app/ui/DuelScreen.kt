@@ -374,23 +374,8 @@ internal fun DuelBoardScreen(
                     Modifier.fillMaxSize().background(Color(0x99000000))
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { showLog = false },
                 )
-                AnimatedVisibility(
-                    visible = showLog, modifier = Modifier.align(Alignment.CenterEnd),
-                    enter = slideInHorizontally { it }, exit = slideOutHorizontally { it },
-                ) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface, tonalElevation = 6.dp,
-                        shape = RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp),
-                        modifier = Modifier.fillMaxHeight().fillMaxWidth(0.9f),
-                    ) {
-                        Column(Modifier.fillMaxSize().padding(start = 8.dp, end = 8.dp, bottom = 8.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Spacer(Modifier.weight(1f))
-                                IconButton(onClick = { showLog = false }) { Icon(Icons.Default.ChevronRight, "Close") }
-                            }
-                            LogPanel(d.log, d.names, colors, open = true, onToggle = {}, fill = true, modifier = Modifier.weight(1f), tabs = logTabs)
-                        }
-                    }
+                LogDrawer(showLog, onClose = { showLog = false }, modifier = Modifier.align(Alignment.CenterEnd)) {
+                    LogPanel(d.log, d.names, colors, open = true, onToggle = {}, fill = true, modifier = Modifier.weight(1f), tabs = logTabs)
                 }
             }
 
@@ -824,6 +809,26 @@ private fun ZoneSlot(
 
 /** A tab next to the duel log: its title and what it shows (scrolls on its own). */
 class LogTab(val title: String, val content: @Composable ColumnScope.() -> Unit)
+
+/** The phone's log panel, sliding in from the right edge over the board. */
+@Composable
+private fun LogDrawer(open: Boolean, onClose: () -> Unit, modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
+    AnimatedVisibility(visible = open, modifier = modifier, enter = slideInHorizontally { it }, exit = slideOutHorizontally { it }) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface, tonalElevation = 6.dp,
+            shape = RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp),
+            modifier = Modifier.fillMaxHeight().fillMaxWidth(0.9f),
+        ) {
+            Column(Modifier.fillMaxSize().padding(start = 8.dp, end = 8.dp, bottom = 8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(Modifier.weight(1f))
+                    IconButton(onClick = onClose) { Icon(Icons.Default.ChevronRight, "Close") }
+                }
+                content()
+            }
+        }
+    }
+}
 
 @Composable
 private fun LogPanel(

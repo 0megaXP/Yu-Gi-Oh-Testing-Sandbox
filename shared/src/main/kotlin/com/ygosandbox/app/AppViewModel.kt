@@ -1066,7 +1066,9 @@ class AppViewModel : ViewModel() {
                 runSession(deck.key, l.mode) { engine, dir, onProgress ->
                     val report = engine.learnDeck(
                         deck.toEngine(::cardName), dir, minutes = l.minutes.toDouble(),
-                        opponents = opponents.map { it.toEngine(::cardName) }, library = pieceLibrary(deck), onProgress = onProgress,
+                        opponents = opponents.map { it.toEngine(::cardName) }, library = pieceLibrary(deck),
+                        books = com.ygosandbox.app.history.LearningShare.openingBooks(java.io.File(learnRoot, "books")),
+                        onProgress = onProgress,
                     )
                     updateLearn { it.copy(lastReport = report) }
                 }
@@ -1076,7 +1078,9 @@ class AppViewModel : ViewModel() {
                 runSession(com.ygosandbox.app.play.LearnUi.FORMAT_KEY, l.mode) { engine, dir, onProgress ->
                     // the shared pool of combo pieces, so the bots play the lines the nightly bots do
                     val pool = com.ygosandbox.app.history.LearningShare.comboPool(java.io.File(learnRoot, "combo-pool.json"))
-                    val r = engine.contributeGames(dir, l.minutes.toDouble(), iterations = l.depth, pool = pool, onProgress = onProgress)
+                    // and the format decks' opening books: going first, the bots play their settled lines, as the nightly ones
+                    val books = com.ygosandbox.app.history.LearningShare.openingBooks(java.io.File(learnRoot, "books"))
+                    val r = engine.contributeGames(dir, l.minutes.toDouble(), iterations = l.depth, pool = pool, books = books, onProgress = onProgress)
                     updateLearn { it.copy(lastSession = "Last session: ${r.games} games of the format's decks" + if (r.cancelled) ", stopped early." else ".") }
                 }
             }

@@ -227,6 +227,10 @@ object LearningShare {
         }
         send(pos, "game", "local-pos")
         send(pol, "g", "local-pol")
+        // each game's non-engine cards, and the chances to use one (format games): for the
+        // nightly non-engine values and timing
+        send(read("games.jsonl", "g"), "g", "local-games")
+        send(read("ne.jsonl", "g"), "g", "local-ne")
         sent += fresh
         save(sent, sentFile)
         fresh.size
@@ -369,6 +373,72 @@ object LearningShare {
             }
         }
         runCatching { JSONObject(cache.readText()) }.getOrNull()?.takeIf { (it.optJSONArray("parts")?.length() ?: 0) > 0 }
+    }
+
+    /**
+     * The format decks' opening books (the nightly book job's book-<deck>.json.gz in ml-data,
+     * public), unpacked into [dir] as <deck>.json, the folder the engine's training reads
+     * ("books"): going first, a deck with a book plays its settled lines, as the nightly bots do.
+     * Checked at most every 6 hours; a book is downloaded again only when it changed. Returns
+     * [dir] when it holds a book, else null (offline the first time: the bots play without them).
+     */
+    suspend fun openingBooks(dir: File): File? = withContext(Dispatchers.IO) {
+        dir.mkdirs()
+        val index = File(dir, "index.json")
+        val fresh = index.isFile && System.currentTimeMillis() - index.lastModified() < 6 * 3600_000L
+        if (!fresh) runCatching {
+            val conn = URL("https://api.github.com/repos/$REPO/releases/tags/$TAG").openConnection() as HttpURLConnection
+            conn.connectTimeout = 20_000
+            conn.readTimeout = 60_000
+            conn.setRequestProperty("Accept", "application/vnd.github+json")
+            conn.setRequestProperty("User-Agent", "YGOSandbox")
+            if (token.isNotBlank()) conn.setRequestProperty("Authorization", "Bearer $token")
+            val text = try {
+                if (conn.responseCode !in 200..299) return@runCatching
+                conn.inputStream.bufferedReader().use { it.readText() }
+            } finally {
+                conn.disconnect()
+            }
+            val had = runCatching { JSONObject(index.readText()) }.getOrDefault(JSONObject())
+            val now = JSONObject()
+            val assets = JSONObject(text).optJSONArray("assets") ?: JSONArray()
+            for (i in 0 until assets.length()) {
+                val a = assets.getJSONObject(i)
+                val name = a.optString("name")
+                if (!name.startsWith("book-") || !name.endsWith(".json.gz")) continue
+                val deck = name.removePrefix("book-").removeSuffix(".json.gz")
+                val stamp = a.optString("updated_at")
+                val out = File(dir, "$deck.json")
+                if (had.optString(deck) == stamp && out.isFile) {
+                    now.put(deck, stamp)
+                    continue
+                }
+                runCatching {
+                    val c = URL(a.getString("browser_download_url")).openConnection() as HttpURLConnection
+                    c.instanceFollowRedirects = true
+                    c.connectTimeout = 20_000
+                    c.readTimeout = 120_000
+                    c.setRequestProperty("User-Agent", "YGOSandbox")
+                    try {
+                        if (c.responseCode in 200..299) {
+                            val json = java.util.zip.GZIPInputStream(c.inputStream).bufferedReader().use { it.readText() }
+                            val tmp = File(dir, "$deck.json.tmp")
+                            tmp.writeText(json)
+                            com.ygosandbox.app.platform.replaceFile(tmp, out)
+                            now.put(deck, stamp)
+                        }
+                    } finally {
+                        c.disconnect()
+                    }
+                }
+            }
+            // books the nightly runs no longer keep (decks out of the format) go
+            dir.listFiles { f -> f.name.endsWith(".json") && f.name != "index.json" }?.forEach { f ->
+                if (!now.has(f.name.removeSuffix(".json"))) f.delete()
+            }
+            index.writeText(now.toString())
+        }
+        dir.takeIf { d -> d.listFiles { f -> f.name.endsWith(".json") && f.name != "index.json" }?.isNotEmpty() == true }
     }
 
     /**
@@ -518,14 +588,25 @@ object LearningShare {
             }
         }
         val mine = load(myUploadsFile)
+        // this computer's training uploads and when each was made (their names carry the time)
+        val stamped = mine.mapNotNull { n ->
+            Regex("^local-(pos|pol|sims|ne|games)-(\\d{13})-").find(n)?.let { it.groupValues[2].toLong() }
+        }
         val runs = runCatching { JSONObject(cache.readText()).optJSONArray("runs") }.getOrNull() ?: return@withContext emptyList()
         (0 until runs.length()).map { i ->
             val r = runs.getJSONObject(i)
             val files = r.optJSONArray("files")
             val parts = r.optJSONObject("parts")
+            // a run reads every upload made before it started, back to `since` (0: the archive of the
+            // older ones too); the names alone don't last (the archives pack them after a day).
+            // The test games ("Test new bots") are counted by name: each run deletes the ones it read.
+            val started = r.optLong("started") * 1000
+            val since = r.optLong("since")
+            val byTime = if (started > 0) stamped.count { it in since until started } else 0
+            val byName = files?.let { f -> (0 until f.length()).count { f.getString(it) in mine && (started == 0L || f.getString(it).startsWith("local-arena-")) } } ?: 0
             NightRun(
                 run = r.optString("run"), at = r.optLong("at") * 1000,
-                mine = files?.let { f -> (0 until f.length()).count { f.getString(it) in mine } } ?: 0,
+                mine = byTime + byName,
                 games = r.optInt("games"), simMoves = r.optInt("sim_moves"),
                 parts = parts?.keys()?.asSequence()?.map { k ->
                     val p = parts.getJSONObject(k)
